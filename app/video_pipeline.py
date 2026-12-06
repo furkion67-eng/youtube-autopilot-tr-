@@ -63,6 +63,8 @@ def synthesize_turkish(text: str, output: Path) -> None:
 def render_video(title: str, narration: str, scenes: list[str], job_id: int, aspect: str = "9:16") -> dict[str, Any]:
     if not title.strip() or len(narration.strip()) < 30 or not scenes:
         raise ValueError("Başlık, en az 30 karakterlik anlatım ve en az bir sahne gerekli.")
+    if aspect not in {"9:16", "16:9"}:
+        raise ValueError("aspect yalnızca 9:16 veya 16:9 olabilir.")
     if len(scenes) > 30 or any(len(s) > 180 for s in scenes):
         raise ValueError("En fazla 30 sahne; sahne başına en fazla 180 karakter.")
     ROOT.mkdir(parents=True, exist_ok=True)
