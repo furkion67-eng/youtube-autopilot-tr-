@@ -39,4 +39,5 @@ def test_worker_records_provider_failure(monkeypatch, tmp_path):
     with db.connect() as conn:
         row = conn.execute("SELECT status, error FROM jobs WHERE id=1").fetchone()
     assert row["status"] == "failed"
-    assert "MODEL_API_KEY" in row["error"]
+    assert row["error"] == "RuntimeError: sağlayıcı işlemi başarısız"
+    assert "MODEL_API_KEY" not in row["error"]
