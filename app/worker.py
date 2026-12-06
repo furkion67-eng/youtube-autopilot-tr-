@@ -25,7 +25,7 @@ def process_one(worker_id: str = "render-worker") -> dict | None:
         video = render_video(
             draft["title"], draft["narration"], draft["scenes"], job_id, "9:16"
         )
-        if not finish_job(job_id, worker_id, True):
+        if not finish_job(job_id, worker_id, True, result={"draft": draft, "video": video}):
             raise RuntimeError("İş kiralaması işlem sırasında başka çalışana geçti.")
         return {"job_id": job_id, "status": "completed", "draft": draft, "video": video}
     except Exception as exc:
