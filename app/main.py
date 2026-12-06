@@ -46,3 +46,29 @@ def get_job(job_id: int):
     if row is None:
         raise HTTPException(status_code=404, detail="Job not found")
     return dict(row)
+
+
+@app.post("/api/render")
+def render(payload: "RenderRequest"):
+    from app.pipeline_schemas import RenderRequest
+    from app.video_pipeline import render_video
+    if payload.aspect not in {"9:16", "16:9"}:
+        raise HTTPException(status_code=422, detail="aspect 9:16 veya 16:9 olmalı")
+    try:
+        result = render_video(payload.title, payload.narration, payload.scenes, payload.job_id, payload.aspect)
+        return {"status": "rendered", **result}
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/publish")
+def publish(payload: "PublishRequest"):
+    from app.pipeline_schemas import PublishRequest
+    from app.youtube_publish import upload_video
+    try:
+        result = upload_video(payload.path, payload.title, payload.description, payload.tags, payload.privacy, payload.approved)
+        return {"status": "uploaded", **result}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
