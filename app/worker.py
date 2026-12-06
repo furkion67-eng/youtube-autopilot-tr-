@@ -17,7 +17,11 @@ def process_one(worker_id: str = "render-worker") -> dict | None:
         return None
     job_id = int(job["id"])
     try:
-        draft = generate_content(job["topic"])
+        draft = generate_content(
+            job["topic"],
+            job.get("audience") or "Türkiye'deki genel izleyici",
+            int(job.get("target_seconds") or 45),
+        )
         video = render_video(
             draft["title"], draft["narration"], draft["scenes"], job_id, "9:16"
         )
