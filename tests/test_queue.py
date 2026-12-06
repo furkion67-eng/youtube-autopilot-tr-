@@ -43,3 +43,17 @@ def test_claim_validates_worker_and_lease(monkeypatch, tmp_path):
         claim_next_job("")
     with pytest.raises(ValueError):
         claim_next_job("worker", lease_seconds=2)
+
+
+
+def test_successful_result_is_persisted_as_json(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    with db.connect() as conn:
+        conn.execute("INSERT INTO jobs(topic) VALUES ('sonuç')")
+    job = claim_next_job("worker-result")
+    result = {"video": {"path": "/data/job-1.mp4"}, "draft": {"title": "Deneme"}}
+    assert finish_job(job["id"], "worker-result", True, result=result)
+    with db.connect() as conn:
+        row = conn.execute("SELECT result_json FROM jobs WHERE id=?", (job["id"],)).fetchone()
+    import json
+    assert json.loads(row["result_json"]) == result
