@@ -1,5 +1,6 @@
-"""OAuth-backed YouTube upload. Upload is blocked unless explicit approval is supplied."""
+"""OAuth-backed YouTube upload with explicit approval and public-release opt-in."""
 from __future__ import annotations
+
 import os
 from pathlib import Path
 
@@ -8,11 +9,22 @@ def upload_video(path: str, title: str, description: str = "", tags: list[str] |
                  privacy: str = "private", approved: bool = False) -> dict:
     if not approved:
         raise PermissionError("Yayınlama için approved=true ile açık onay gerekli.")
-    video = Path(path).resolve()
-    if not video.is_file() or video.suffix.lower() != ".mp4":
-        raise FileNotFoundError("Yüklenecek MP4 dosyası bulunamadı.")
     if privacy not in {"private", "unlisted", "public"}:
         raise ValueError("privacy private, unlisted veya public olmalı.")
+    if privacy == "public" and os.getenv("ALLOW_PUBLIC_PUBLISH", "").lower() != "true":
+        raise PermissionError(
+            "Herkese açık yayın kapalı. Önce ALLOW_PUBLIC_PUBLISH=true ayarını açıkça etkinleştirin."
+        )
+
+    output_root = Path(os.getenv("OUTPUT_DIR", "output")).resolve()
+    video = Path(path).resolve()
+    if not video.is_relative_to(output_root):
+        raise PermissionError("Yalnızca OUTPUT_DIR içindeki üretilmiş videolar yüklenebilir.")
+    if not video.is_file() or video.suffix.lower() != ".mp4" or video.stat().st_size == 0:
+        raise FileNotFoundError("Yüklenecek MP4 dosyası bulunamadı veya boş.")
+    if len(title.strip()) < 3:
+        raise ValueError("YouTube başlığı en az 3 karakter olmalı.")
+
     credentials = os.getenv("YOUTUBE_CLIENT_SECRETS")
     token = os.getenv("YOUTUBE_TOKEN_FILE", "token.json")
     if not credentials or not Path(credentials).is_file():
@@ -25,6 +37,7 @@ def upload_video(path: str, title: str, description: str = "", tags: list[str] |
         from google.oauth2.credentials import Credentials
     except ImportError as exc:
         raise RuntimeError("YouTube istemcisi eksik; requirements içindeki Google API paketlerini kurun.") from exc
+
     scopes = ["https://www.googleapis.com/auth/youtube.upload"]
     creds = Credentials.from_authorized_user_file(token, scopes) if Path(token).is_file() else None
     if creds and creds.expired and creds.refresh_token:
@@ -34,8 +47,14 @@ def upload_video(path: str, title: str, description: str = "", tags: list[str] |
         creds = flow.run_local_server(port=0, open_browser=False)
         Path(token).write_text(creds.to_json(), encoding="utf-8")
     youtube = build("youtube", "v3", credentials=creds)
-    body = {"snippet": {"title": title[:100], "description": description[:5000], "tags": (tags or [])[:500], "categoryId": "22"},
-            "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False}}
-    result = youtube.videos().insert(part="snippet,status", body=body,
-        media_body=MediaFileUpload(str(video), chunksize=-1, resumable=True)).execute()
-    return {"video_id": result["id"], "url": f"https://www.youtube.com/watch?v={result['id']}", "privacy": privacy}
+    body = {
+        "snippet": {"title": title[:100], "description": description[:5000],
+                    "tags": (tags or [])[:500], "categoryId": "22"},
+        "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False},
+    }
+    result = youtube.videos().insert(
+        part="snippet,status", body=body,
+        media_body=MediaFileUpload(str(video), chunksize=-1, resumable=True),
+    ).execute()
+    return {"video_id": result["id"], "url": f"https://www.youtube.com/watch?v={result['id']}",
+            "privacy": privacy}
