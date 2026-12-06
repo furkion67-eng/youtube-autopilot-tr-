@@ -1,13 +1,11 @@
-"""Long-running poller for a dedicated Railway worker service.
-
-Set the Railway worker service start command to: python -m app.worker_runner
-Attach the same /app/data volume used by the API service.
-"""
+"""In-process queue poller; shares the API's SQLite volume and lifecycle."""
 from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
+from collections.abc import Callable
 
 from app.worker import process_one
 
@@ -20,23 +18,27 @@ def poll_interval(raw: str | None = None) -> int:
     return max(1, min(int(raw if raw is not None else os.getenv("WORKER_POLL_SECONDS", "5")), 60))
 
 
-def run_forever() -> None:
-    worker_id = os.getenv("WORKER_ID", "railway-render-worker")
-    idle_seconds = poll_interval()
-    logger.info("Worker started; polling durable queue")
-    while True:
+def run_loop(stop_event: threading.Event, process: Callable = process_one,
+             idle_seconds: int | None = None) -> None:
+    """Poll until shutdown; Event.wait makes idle and failure waits interruptible."""
+    delay = idle_seconds if idle_seconds is not None else poll_interval()
+    while not stop_event.is_set():
         try:
-            result = process_one(worker_id)
+            result = process(os.getenv("WORKER_ID", "railway-api-worker"))
             if result is None:
-                time.sleep(idle_seconds)
+                stop_event.wait(delay)
             else:
                 logger.info("Job %s finished with status %s",
                             result["job_id"], result["status"])
         except Exception:
-            # Never print provider exception text or tracebacks: responses can
-            # contain request metadata. Back off to avoid a hot failure loop.
-            logger.error("Worker job failed; retrying after %s seconds", idle_seconds)
-            time.sleep(idle_seconds)
+            # Provider errors can contain request metadata; never log their text.
+            logger.error("Worker job failed; retrying after %s seconds", delay)
+            stop_event.wait(delay)
+
+
+def run_forever() -> None:
+    """Standalone compatibility entry point."""
+    run_loop(threading.Event())
 
 
 if __name__ == "__main__":
