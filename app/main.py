@@ -1,4 +1,6 @@
 from contextlib import asynccontextmanager
+import os
+import threading
 
 from fastapi import FastAPI, HTTPException, Header
 
@@ -11,7 +13,22 @@ from app.pipeline_schemas import GenerateRequest, RenderRequest, PublishRequest
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    yield
+    worker_stop = threading.Event()
+    worker_thread = None
+    # The API and worker deliberately share one process and one mounted SQLite
+    # volume; a second Railway service cannot safely mount the same SQLite file.
+    if os.getenv("WORKER_ENABLED", "true").lower() in {"1", "true", "yes", "on"}:
+        from app.worker_runner import run_loop
+        worker_thread = threading.Thread(
+            target=run_loop, args=(worker_stop,), name="queue-worker", daemon=True
+        )
+        worker_thread.start()
+    try:
+        yield
+    finally:
+        worker_stop.set()
+        if worker_thread is not None:
+            worker_thread.join(timeout=10)
 
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
