@@ -33,9 +33,10 @@ def run_forever() -> None:
                 logger.info("Job %s finished with status %s",
                             result["job_id"], result["status"])
         except Exception:
-            # Tracebacks may contain provider responses; log only a generic
-            # failure here. The bounded error is persisted on the job record.
-            logger.exception("Worker job failed; continuing queue polling")
+            # Never print provider exception text or tracebacks: responses can
+            # contain request metadata. Back off to avoid a hot failure loop.
+            logger.error("Worker job failed; retrying after %s seconds", idle_seconds)
+            time.sleep(idle_seconds)
 
 
 if __name__ == "__main__":
