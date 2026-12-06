@@ -19,7 +19,35 @@ app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": settings.app_name, "version": "0.1.0"}
+    # A process-level 200 is not enough: verify the persistent DB and output
+    # mount that the video pipeline actually depends on.
+    import os
+    import tempfile
+    from pathlib import Path
+
+    checks = {"database": "ok", "output_storage": "ok"}
+    try:
+        with connect() as db:
+            db.execute("SELECT 1").fetchone()
+    except Exception:
+        checks["database"] = "error"
+
+    output_dir = Path(os.getenv("OUTPUT_DIR", "output"))
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(prefix=".health-", dir=output_dir):
+            pass
+    except Exception:
+        checks["output_storage"] = "error"
+
+    healthy = all(value == "ok" for value in checks.values())
+    body = {"status": "ok" if healthy else "degraded",
+            "service": settings.app_name, "version": "0.1.0",
+            "checks": checks}
+    if not healthy:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=503, content=body)
+    return body
 
 
 @app.post("/api/jobs", status_code=201)
