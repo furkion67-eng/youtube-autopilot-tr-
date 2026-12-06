@@ -34,3 +34,14 @@ def test_publish_rejects_corrupt_mp4_before_oauth(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError, match="bozuk"):
         upload_video(str(video), "Test video", approved=True)
+
+
+def test_render_rejects_unsupported_aspect_before_tts(monkeypatch, tmp_path):
+    import app.video_pipeline as pipeline
+
+    monkeypatch.setattr(pipeline, "ROOT", tmp_path)
+    def should_not_run(*_args, **_kwargs):
+        raise AssertionError("TTS invalid aspect için çağrılmamalı")
+    monkeypatch.setattr(pipeline, "synthesize_turkish", should_not_run)
+    with pytest.raises(ValueError, match="9:16 veya 16:9"):
+        pipeline.render_video("Başlık", "Bu yeterince uzun bir Türkçe anlatım metnidir.", ["Sahne"], 1, "1:1")
