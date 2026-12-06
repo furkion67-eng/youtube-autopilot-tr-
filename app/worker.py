@@ -25,5 +25,5 @@ def process_one(worker_id: str = "render-worker") -> dict | None:
             raise RuntimeError("İş kiralaması işlem sırasında başka çalışana geçti.")
         return {"job_id": job_id, "status": "completed", "draft": draft, "video": video}
     except Exception as exc:
-        finish_job(job_id, worker_id, False, str(exc))
+        finish_job(job_id, worker_id, False, f"{type(exc).__name__}: sağlayıcı işlemi başarısız")
         raise
