@@ -15,9 +15,14 @@ logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("youtube_autopilot.worker")
 
 
+def poll_interval(raw: str | None = None) -> int:
+    """Bound idle polling to avoid tight loops or excessively slow recovery."""
+    return max(1, min(int(raw if raw is not None else os.getenv("WORKER_POLL_SECONDS", "5")), 60))
+
+
 def run_forever() -> None:
     worker_id = os.getenv("WORKER_ID", "railway-render-worker")
-    idle_seconds = max(1, min(int(os.getenv("WORKER_POLL_SECONDS", "5")), 60))
+    idle_seconds = poll_interval()
     logger.info("Worker started; polling durable queue")
     while True:
         try:
