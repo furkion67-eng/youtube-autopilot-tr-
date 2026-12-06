@@ -1,6 +1,12 @@
 from pydantic import BaseModel, Field
 
 
+class GenerateRequest(BaseModel):
+    topic: str = Field(min_length=3, max_length=300)
+    audience: str = Field(default="Türkiye'deki genel izleyici", max_length=200)
+    target_seconds: int = Field(default=45, ge=15, le=180)
+
+
 class RenderRequest(BaseModel):
     job_id: int = Field(gt=0)
     title: str = Field(min_length=3, max_length=100)
