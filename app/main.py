@@ -5,6 +5,7 @@ from fastapi import FastAPI, HTTPException
 from app.config import settings
 from app.db import connect, init_db
 from app.schemas import JobCreate
+from app.pipeline_schemas import RenderRequest, PublishRequest
 
 
 @asynccontextmanager
