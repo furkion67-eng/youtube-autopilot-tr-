@@ -56,3 +56,19 @@ Swagger: http://127.0.0.1:8000/docs
 - [ ] Zamanlama, yeniden deneme ve hata yönetimi
 - [ ] Analitik ve performans raporları
 - [ ] CI ve otomatik test kapsamı
+
+
+## Working Shorts pipeline
+
+The API now includes:
+
+- `POST /api/create`: creates a Turkish Shorts script via an OpenAI-compatible chat API, synthesizes Turkish narration through ElevenLabs, and renders a vertical MP4 with FFmpeg scene cards.
+- `POST /api/render`: render a supplied narration and scene list.
+- `POST /api/publish`: upload an existing MP4 through YouTube Data API OAuth. Requires explicit `approved: true`; defaults to private visibility.
+
+Required environment:
+- `MODEL_API_KEY`, optionally `MODEL_BASE_URL` and `MODEL_NAME`
+- `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID`
+- `YOUTUBE_CLIENT_SECRETS` pointing to a Google OAuth Desktop/Web client JSON file for publishing
+
+Install FFmpeg on the host and configure Google YouTube Data API OAuth consent and credentials. Never commit OAuth client files, token files, or API keys. The first working renderer uses branded text scene cards rather than stock footage; visual asset search/generation and fully automated cloud deployment remain separate integrations.
