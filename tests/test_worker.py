@@ -21,7 +21,7 @@ def test_worker_processes_queued_job_without_publishing(monkeypatch, tmp_path):
     assert result["status"] == "completed"
     assert result["video"]["bytes"] == 1234
     with db.connect() as conn:
-        row = conn.execute("SELECT status, worker_id FROM jobs WHERE id=1").fetchone()
+        row = conn.execute("SELECT status, worker_id, result_json FROM jobs WHERE id=1").fetchone()
     assert row["status"] == "completed"
     assert row["worker_id"] is None
     import json
