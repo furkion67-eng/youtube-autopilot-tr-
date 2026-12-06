@@ -24,6 +24,10 @@ def test_worker_processes_queued_job_without_publishing(monkeypatch, tmp_path):
         row = conn.execute("SELECT status, worker_id FROM jobs WHERE id=1").fetchone()
     assert row["status"] == "completed"
     assert row["worker_id"] is None
+    import json
+    saved = json.loads(row["result_json"])
+    assert saved["video"]["path"] == "/tmp/job-1.mp4"
+    assert saved["draft"]["title"] == "Bilim"
 
 
 def test_worker_records_provider_failure(monkeypatch, tmp_path):
