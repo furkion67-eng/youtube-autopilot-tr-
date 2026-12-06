@@ -10,13 +10,22 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
+      # This repository uses Git SHA-256 object format; actions/checkout (Git SHA-1)
+      # cannot fetch it. Download the source archive instead of cloning with Git.
+      - name: Download source archive
+        run: |
+          mkdir -p source
+          curl --fail --location --retry 3 \
+            https://github.com/furkion67-eng/youtube-autopilot-tr-/archive/refs/heads/main.tar.gz \
+            --output /tmp/source.tar.gz
+          tar -xzf /tmp/source.tar.gz --strip-components=1 -C source
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: pip install -r requirements.txt
+        working-directory: source
       - run: python -m compileall -q app tools
+        working-directory: source
       - run: pytest -q
+        working-directory: source
