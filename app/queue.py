@@ -1,8 +1,9 @@
-import json
 """SQLite-backed durable worker queue with atomic claims and expiring leases."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
+
 from app.db import connect
 
 
