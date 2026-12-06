@@ -29,3 +29,5 @@ jobs:
         working-directory: source
       - run: pytest -q
         working-directory: source
+        env:
+          PYTHONPATH: .
