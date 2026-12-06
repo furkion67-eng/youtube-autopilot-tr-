@@ -49,6 +49,7 @@ def init_db() -> None:
             ("attempts", "INTEGER NOT NULL DEFAULT 0"),
             ("audience", "TEXT NOT NULL DEFAULT 'Genel izleyici'"),
             ("target_seconds", "INTEGER NOT NULL DEFAULT 45"),
+            ("result_json", "TEXT"),
         ):
             if name not in columns:
                 db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
