@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Header
 
 from app.config import settings
 from app.db import connect, init_db
@@ -122,3 +122,35 @@ def create_short(payload: GenerateRequest):
         with connect() as db:
             db.execute("UPDATE jobs SET status='failed', error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (str(exc)[:1000], job_id))
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/worker/claim")
+def worker_claim(worker_id: str, authorization: str | None = Header(default=None)):
+    """Internal worker endpoint. Requires API_TOKEN; never exposes credentials."""
+    import hmac
+    from app.queue import claim_next_job
+
+    expected = settings.api_token
+    supplied = (authorization or "").removeprefix("Bearer ").strip()
+    if not expected or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="Worker authentication required")
+    try:
+        return {"job": claim_next_job(worker_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/worker/{job_id}/finish")
+def worker_finish(job_id: int, worker_id: str, success: bool,
+                  error: str | None = None,
+                  authorization: str | None = Header(default=None)):
+    import hmac
+    from app.queue import finish_job
+
+    expected = settings.api_token
+    supplied = (authorization or "").removeprefix("Bearer ").strip()
+    if not expected or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="Worker authentication required")
+    if not finish_job(job_id, worker_id, success, error):
+        raise HTTPException(status_code=409, detail="Job lease is no longer owned by this worker")
+    return {"job_id": job_id, "status": "completed" if success else "failed"}
