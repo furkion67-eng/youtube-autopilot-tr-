@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException
 from app.config import settings
 from app.db import connect, init_db
 from app.schemas import JobCreate
-from app.pipeline_schemas import RenderRequest, PublishRequest
+from app.pipeline_schemas import GenerateRequest, RenderRequest, PublishRequest
 
 
 @asynccontextmanager
@@ -72,4 +72,25 @@ def publish(payload: "PublishRequest"):
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/create")
+def create_short(payload: GenerateRequest):
+    """Generate Turkish Short content, synthesize narration and render an MP4."""
+    from app.content_generation import generate_content
+    from app.video_pipeline import render_video
+    with connect() as db:
+        cursor = db.execute("INSERT INTO jobs (topic, status) VALUES (?, 'processing')", (payload.topic.strip(),))
+        job_id = cursor.lastrowid
+    try:
+        draft = generate_content(payload.topic, payload.audience, payload.target_seconds)
+        rendered = render_video(draft["title"], draft["narration"], draft["scenes"], job_id, "9:16")
+        with connect() as db:
+            db.execute("UPDATE jobs SET status='rendered', updated_at=CURRENT_TIMESTAMP WHERE id=?", (job_id,))
+        return {"job_id": job_id, "status": "rendered", "draft": draft, "video": rendered,
+                "next_step": "Önizle; onayladıktan sonra /api/publish çağrısıyla yükle."}
+    except Exception as exc:
+        with connect() as db:
+            db.execute("UPDATE jobs SET status='failed', error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (str(exc)[:1000], job_id))
         raise HTTPException(status_code=422, detail=str(exc)) from exc
