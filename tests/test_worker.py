@@ -11,7 +11,7 @@ def test_worker_processes_queued_job_without_publishing(monkeypatch, tmp_path):
     setup_database(monkeypatch, tmp_path)
     with db.connect() as conn:
         conn.execute("INSERT INTO jobs(topic) VALUES ('Bilim gündemi')")
-    monkeypatch.setattr(worker, "generate_content", lambda topic: {
+    monkeypatch.setattr(worker, "generate_content", lambda topic, audience, target_seconds: {
         "title": "Bilim", "narration": "Türkçe anlatım metni", "scenes": ["Sahne"]
     })
     monkeypatch.setattr(worker, "render_video", lambda *args: {
@@ -30,7 +30,7 @@ def test_worker_records_provider_failure(monkeypatch, tmp_path):
     setup_database(monkeypatch, tmp_path)
     with db.connect() as conn:
         conn.execute("INSERT INTO jobs(topic) VALUES ('Eksik API anahtarı')")
-    def fail(_topic):
+    def fail(_topic, _audience, _target_seconds):
         raise RuntimeError("MODEL_API_KEY yapılandırılmamış.")
     monkeypatch.setattr(worker, "generate_content", fail)
     import pytest
@@ -41,3 +41,20 @@ def test_worker_records_provider_failure(monkeypatch, tmp_path):
     assert row["status"] == "failed"
     assert row["error"] == "RuntimeError: sağlayıcı işlemi başarısız"
     assert "MODEL_API_KEY" not in row["error"]
+
+
+def test_worker_uses_persisted_generation_preferences(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO jobs(topic, audience, target_seconds) VALUES (?, ?, ?)",
+            ("Bilim", "Üniversite öğrencileri", 60),
+        )
+    seen = {}
+    def generate(topic, audience, target_seconds):
+        seen.update(topic=topic, audience=audience, target_seconds=target_seconds)
+        return {"title": "Bilim", "narration": "Yeterince uzun Türkçe anlatım metni.", "scenes": ["Sahne"]}
+    monkeypatch.setattr(worker, "generate_content", generate)
+    monkeypatch.setattr(worker, "render_video", lambda *args: {"path": "/tmp/x.mp4", "bytes": 10})
+    worker.process_one("prefs-worker")
+    assert seen == {"topic": "Bilim", "audience": "Üniversite öğrencileri", "target_seconds": 60}
