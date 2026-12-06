@@ -1,3 +1,4 @@
+import json
 """SQLite-backed durable worker queue with atomic claims and expiring leases."""
 from __future__ import annotations
 
@@ -35,14 +36,16 @@ def claim_next_job(worker_id: str, lease_seconds: int = 300) -> dict | None:
         return dict(claimed)
 
 
-def finish_job(job_id: int, worker_id: str, success: bool, error: str | None = None) -> bool:
+def finish_job(job_id: int, worker_id: str, success: bool, error: str | None = None, result: dict | None = None) -> bool:
     """Complete only a job still leased by this worker (prevents stale workers)."""
     status = "completed" if success else "failed"
     with connect() as db:
         cursor = db.execute(
             """UPDATE jobs SET status=?, lease_until=NULL, worker_id=NULL,
-               error=?, updated_at=CURRENT_TIMESTAMP
+               error=?, result_json=?, updated_at=CURRENT_TIMESTAMP
                WHERE id=? AND status='processing' AND worker_id=?""",
-            (status, (error or "")[:1000] or None, job_id, worker_id),
+            (status, (error or "")[:1000] or None,
+             json.dumps(result, ensure_ascii=False) if success and result is not None else None,
+             job_id, worker_id),
         )
         return cursor.rowcount == 1
