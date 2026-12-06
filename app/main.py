@@ -108,9 +108,16 @@ def render(payload: "RenderRequest"):
 
 
 @app.post("/api/publish")
-def publish(payload: "PublishRequest"):
+def publish(payload: "PublishRequest", authorization: str | None = Header(default=None)):
+    """Publishing is privileged: client-supplied approved=true is not authentication."""
+    import hmac
     from app.pipeline_schemas import PublishRequest
     from app.youtube_publish import upload_video
+
+    expected = settings.api_token
+    supplied = (authorization or "").removeprefix("Bearer ").strip()
+    if not expected or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="Publishing authentication required")
     try:
         result = upload_video(payload.path, payload.title, payload.description, payload.tags, payload.privacy, payload.approved)
         return {"status": "uploaded", **result}
