@@ -1,0 +1,37 @@
+"""Long-running poller for a dedicated Railway worker service.
+
+Set the Railway worker service start command to: python -m app.worker_runner
+Attach the same /app/data volume used by the API service.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import time
+
+from app.worker import process_one
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+logger = logging.getLogger("youtube_autopilot.worker")
+
+
+def run_forever() -> None:
+    worker_id = os.getenv("WORKER_ID", "railway-render-worker")
+    idle_seconds = max(1, min(int(os.getenv("WORKER_POLL_SECONDS", "5")), 60))
+    logger.info("Worker started; polling durable queue")
+    while True:
+        try:
+            result = process_one(worker_id)
+            if result is None:
+                time.sleep(idle_seconds)
+            else:
+                logger.info("Job %s finished with status %s",
+                            result["job_id"], result["status"])
+        except Exception:
+            # Tracebacks may contain provider responses; log only a generic
+            # failure here. The bounded error is persisted on the job record.
+            logger.exception("Worker job failed; continuing queue polling")
+
+
+if __name__ == "__main__":
+    run_forever()
