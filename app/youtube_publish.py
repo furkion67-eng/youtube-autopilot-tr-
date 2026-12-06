@@ -2,7 +2,33 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
+
+
+def _validate_mp4(video: Path) -> None:
+    """Reject corrupt or non-MP4 files before they reach the YouTube API."""
+    try:
+        probe = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-show_entries", "format=format_name",
+                "-of", "default=noprint_wrappers=1:nokey=1", str(video),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("MP4 doğrulaması için ffprobe gerekli; FFmpeg paketini kurun.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("MP4 doğrulaması zaman aşımına uğradı.") from exc
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("Video dosyası bozuk veya FFmpeg tarafından okunamıyor.") from exc
+
+    formats = {name.strip() for name in probe.stdout.strip().split(",")}
+    if "mp4" not in formats and "mov" not in formats:
+        raise ValueError("Yalnızca doğrulanmış MP4/MOV kapsayıcısı yüklenebilir.")
 
 
 def upload_video(path: str, title: str, description: str = "", tags: list[str] | None = None,
@@ -24,6 +50,9 @@ def upload_video(path: str, title: str, description: str = "", tags: list[str] |
         raise FileNotFoundError("Yüklenecek MP4 dosyası bulunamadı veya boş.")
     if len(title.strip()) < 3:
         raise ValueError("YouTube başlığı en az 3 karakter olmalı.")
+
+    # Validate media before OAuth/API calls so placeholder or corrupt files cannot be uploaded.
+    _validate_mp4(video)
 
     credentials = os.getenv("YOUTUBE_CLIENT_SECRETS")
     token = os.getenv("YOUTUBE_TOKEN_FILE", "token.json")
