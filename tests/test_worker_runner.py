@@ -39,3 +39,35 @@ def test_worker_runner_backs_off_after_failure(monkeypatch):
         worker_runner.run_forever()
     assert attempts["count"] == 1
     assert sleeps == [5]
+
+
+
+def test_run_loop_stops_cleanly_when_event_is_set():
+    import threading
+    from app.worker_runner import run_loop
+
+    stop = threading.Event()
+    calls = []
+    def process(_worker):
+        calls.append(True)
+        stop.set()
+        return None
+    run_loop(stop, process=process, idle_seconds=1)
+    assert len(calls) == 1
+
+
+def test_run_loop_waits_interruptibly_after_failure(monkeypatch):
+    import threading
+    from app.worker_runner import run_loop
+
+    stop = threading.Event()
+    calls = []
+    def process(_worker):
+        calls.append(True)
+        raise RuntimeError("secret-bearing provider response")
+    def wait(_delay):
+        stop.set()
+        return True
+    monkeypatch.setattr(stop, "wait", wait)
+    run_loop(stop, process=process, idle_seconds=1)
+    assert len(calls) == 1
