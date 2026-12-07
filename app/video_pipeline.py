@@ -57,7 +57,16 @@ def synthesize_turkish(text: str, output: Path) -> None:
         timeout=180,
     )
     response.raise_for_status()
-    output.write_bytes(response.content)
+    audio_bytes = response.content
+    # A successful HTTP response can still contain an HTML/JSON error page or
+    # an empty body. Never persist it as an MP3 and let ffprobe fail much later.
+    is_mp3 = audio_bytes.startswith(b"ID3") or (
+        len(audio_bytes) >= 2 and audio_bytes[0] == 0xFF
+        and (audio_bytes[1] & 0xE0) == 0xE0
+    )
+    if not is_mp3:
+        raise RuntimeError("ElevenLabs geçerli MP3 ses verisi döndürmedi.")
+    output.write_bytes(audio_bytes)
 
 
 def write_scene_subtitles(scenes: list[str], duration: float, output: Path) -> Path:
