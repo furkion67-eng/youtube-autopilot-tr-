@@ -48,6 +48,7 @@ def test_readiness_reports_presence_only_and_keeps_public_publish_opt_in(monkeyp
     client_file.write_text('{"installed":{}}')
     token_file = tmp_path / "oauth-token.json"
     token_file.write_text('{"token":"do-not-return"}')
+    monkeypatch.setattr("app.main.settings.api_token", "test-api-token")
     monkeypatch.setenv("MODEL_API_KEY", "test-model-secret")
     monkeypatch.setenv("ELEVENLABS_API_KEY", "test-tts-secret")
     monkeypatch.setenv("ELEVENLABS_VOICE_ID", "voice-id")
@@ -59,6 +60,7 @@ def test_readiness_reports_presence_only_and_keeps_public_publish_opt_in(monkeyp
     result = readiness()
     serialized = str(result)
     assert result["status"] == "ready"
+    assert result["checks"]["api_authentication"] is True
     assert result["checks"]["public_publish_opt_in"] is False
     assert "test-model-secret" not in serialized
     assert "test-tts-secret" not in serialized
@@ -68,12 +70,15 @@ def test_readiness_reports_presence_only_and_keeps_public_publish_opt_in(monkeyp
 def test_readiness_marks_missing_providers(monkeypatch):
     from app.main import readiness
 
+    from app.main import settings
+    monkeypatch.setattr(settings, "api_token", "")
     for name in ("MODEL_API_KEY", "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID",
                  "YOUTUBE_CLIENT_SECRETS", "YOUTUBE_TOKEN_FILE", "ALLOW_PUBLIC_PUBLISH"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("shutil.which", lambda name: None)
     result = readiness()
     assert result["status"] == "needs_configuration"
+    assert result["checks"]["api_authentication"] is False
     assert result["checks"]["model_provider"] is False
     assert result["checks"]["turkish_tts"] is False
     assert result["checks"]["ffmpeg"] is False
