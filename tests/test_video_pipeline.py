@@ -45,3 +45,13 @@ def test_render_rejects_unsupported_aspect_before_tts(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "synthesize_turkish", should_not_run)
     with pytest.raises(ValueError, match="9:16 veya 16:9"):
         pipeline.render_video("Başlık", "Bu yeterince uzun bir Türkçe anlatım metnidir.", ["Sahne"], 1, "1:1")
+
+
+def test_scene_subtitles_are_valid_utf8_srt(tmp_path):
+    from app.video_pipeline import write_scene_subtitles
+
+    out = write_scene_subtitles(["İlk sahne", "İkinci sahne"], 10.0, tmp_path / "captions.srt")
+    text = out.read_text(encoding="utf-8")
+    assert "00:00:00,000 --> 00:00:05,000" in text
+    assert "00:00:05,000 --> 00:00:10,000" in text
+    assert "İlk sahne" in text and "İkinci sahne" in text
