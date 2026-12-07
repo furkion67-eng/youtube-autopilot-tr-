@@ -79,3 +79,26 @@ def test_transient_failure_is_requeued_and_eventually_dead_lettered(monkeypatch,
     assert row["status"] == "failed"
     assert row["attempts"] == 3
     assert row["error"] == "Maksimum deneme sayısı aşıldı."
+
+
+def test_expired_final_attempt_is_dead_lettered_not_reclaimed(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    with db.connect() as conn:
+        conn.execute("INSERT INTO jobs(topic) VALUES ('abandoned final attempt')")
+    job = claim_next_job("worker-final")
+    expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE jobs SET attempts=3, lease_until=? WHERE id=?",
+            (expired, job["id"]),
+        )
+    assert claim_next_job("worker-recovery") is None
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT status, worker_id, lease_until, error FROM jobs WHERE id=?",
+            (job["id"],),
+        ).fetchone()
+    assert row["status"] == "failed"
+    assert row["worker_id"] is None
+    assert row["lease_until"] is None
+    assert row["error"] == "Maksimum deneme sayısı aşıldı."
