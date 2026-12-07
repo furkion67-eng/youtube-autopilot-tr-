@@ -60,10 +60,13 @@ def finish_job(
     """Finish a lease; transient failures return to queue, capped at max_attempts."""
     if not 1 <= max_attempts <= 10:
         raise ValueError("max_attempts 1-10 arasında olmalı")
+    now = datetime.now(timezone.utc).isoformat()
     with connect() as db:
         row = db.execute(
-            "SELECT attempts FROM jobs WHERE id=? AND status='processing' AND worker_id=?",
-            (job_id, worker_id),
+            """SELECT attempts FROM jobs
+               WHERE id=? AND status='processing' AND worker_id=?
+                 AND lease_until IS NOT NULL AND lease_until > ?""",
+            (job_id, worker_id, now),
         ).fetchone()
         if row is None:
             return False
