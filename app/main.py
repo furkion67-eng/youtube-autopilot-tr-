@@ -238,13 +238,18 @@ def readiness():
     client_file = os.getenv("YOUTUBE_CLIENT_SECRETS", "")
     token_file = os.getenv("YOUTUBE_TOKEN_FILE", "token.json")
     output_dir = Path(os.getenv("OUTPUT_DIR", "output")).resolve()
+    database_file = Path(settings.database_path).resolve()
     volume_mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "")
     try:
-        output_is_persistent = bool(volume_mount) and output_dir.is_relative_to(Path(volume_mount).resolve())
+        mount = Path(volume_mount).resolve() if volume_mount else None
+        output_is_persistent = bool(mount) and output_dir.is_relative_to(mount)
+        database_is_persistent = bool(mount) and database_file.is_relative_to(mount)
     except (OSError, ValueError):
         output_is_persistent = False
+        database_is_persistent = False
     token_is_persistent = _is_persistent_file(token_file, volume_mount)
     checks = {
+        "database_storage_persistent": database_is_persistent,
         "output_storage_persistent": output_is_persistent,
         "youtube_oauth_token_persistent": token_is_persistent,
         "api_authentication": bool(settings.api_token),
@@ -257,7 +262,7 @@ def readiness():
     }
     return {
         "status": "ready" if all(checks[name] for name in (
-            "output_storage_persistent", "api_authentication", "model_provider", "turkish_tts", "ffmpeg", "youtube_oauth_client_file",
+            "database_storage_persistent", "output_storage_persistent", "api_authentication", "model_provider", "turkish_tts", "ffmpeg", "youtube_oauth_client_file",
             "youtube_oauth_token_file", "youtube_oauth_token_persistent"
         )) else "needs_configuration",
         "checks": checks,
