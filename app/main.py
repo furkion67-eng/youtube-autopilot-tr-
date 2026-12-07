@@ -34,6 +34,18 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 
 
+def _is_persistent_file(path: str | Path, mount_path: str) -> bool:
+    """Return true only for an existing file located inside the mounted volume."""
+    if not mount_path:
+        return False
+    try:
+        candidate = Path(path).resolve()
+        mount = Path(mount_path).resolve()
+        return candidate.is_file() and candidate.is_relative_to(mount)
+    except (OSError, ValueError):
+        return False
+
+
 def _require_api_token(authorization: str | None) -> None:
     """Protect job data and expensive generation endpoints with the service token."""
     import hmac
@@ -230,11 +242,7 @@ def readiness():
         output_is_persistent = bool(volume_mount) and output_dir.is_relative_to(Path(volume_mount).resolve())
     except (OSError, ValueError):
         output_is_persistent = False
-    token_path = Path(token_file).resolve()
-    try:
-        token_is_persistent = bool(volume_mount) and token_path.is_relative_to(Path(volume_mount).resolve())
-    except (OSError, ValueError):
-        token_is_persistent = False
+    token_is_persistent = _is_persistent_file(token_file, volume_mount)
     checks = {
         "output_storage_persistent": output_is_persistent,
         "youtube_oauth_token_persistent": token_is_persistent and token_path.is_file(),
