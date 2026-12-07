@@ -154,3 +154,28 @@ def test_readiness_accepts_output_inside_persistent_volume(monkeypatch, tmp_path
     result = readiness()
     assert result["checks"]["output_storage_persistent"] is True
     assert result["status"] == "ready"
+
+
+def test_create_short_is_idempotent_for_retries(monkeypatch):
+    monkeypatch.setattr("app.main.settings.api_token", "test-api-token")
+    headers = {
+        "Authorization": "Bearer test-api-token",
+        "Idempotency-Key": "request-12345",
+    }
+    with TestClient(app) as client:
+        first = client.post("/api/create", json={"topic": "Yapay zekâ gündemi"}, headers=headers)
+        retry = client.post("/api/create", json={"topic": "Yapay zekâ gündemi"}, headers=headers)
+        jobs = client.get("/api/jobs", headers={"Authorization": "Bearer test-api-token"})
+    assert first.status_code == retry.status_code == 202
+    assert first.json()["job_id"] == retry.json()["job_id"]
+    assert first.json()["replayed"] is False
+    assert retry.json()["replayed"] is True
+    assert sum(1 for job in jobs.json() if job["topic"] == "Yapay zekâ gündemi") == 1
+
+
+def test_create_short_rejects_malformed_idempotency_key(monkeypatch):
+    monkeypatch.setattr("app.main.settings.api_token", "test-api-token")
+    headers = {"Authorization": "Bearer test-api-token", "Idempotency-Key": "bad key"}
+    with TestClient(app) as client:
+        response = client.post("/api/create", json={"topic": "Yapay zekâ gündemi"}, headers=headers)
+    assert response.status_code == 422
