@@ -142,16 +142,44 @@ def publish(payload: "PublishRequest", authorization: str | None = Header(defaul
 
 
 @app.post("/api/create", status_code=202)
-def create_short(payload: GenerateRequest, authorization: str | None = Header(default=None)):
+def create_short(
+    payload: GenerateRequest,
+    authorization: str | None = Header(default=None),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+):
+    """Queue generation once per client request key; retries return the original job."""
     _require_api_token(authorization)
-    """Queue generation durably; the in-process worker performs providers/rendering."""
+    if idempotency_key is not None and not (8 <= len(idempotency_key) <= 128
+                                             and idempotency_key.isascii()
+                                             and all(c.isalnum() or c in "-_." for c in idempotency_key)):
+        raise HTTPException(status_code=422, detail="Idempotency-Key 8-128 güvenli ASCII karakter olmalı")
     with connect() as db:
-        cursor = db.execute(
-            "INSERT INTO jobs (topic, audience, target_seconds) VALUES (?, ?, ?)",
-            (payload.topic.strip(), payload.audience.strip(), payload.target_seconds),
-        )
-        row = db.execute("SELECT * FROM jobs WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        db.execute("BEGIN IMMEDIATE")
+        row = None
+        if idempotency_key:
+            row = db.execute(
+                """SELECT jobs.* FROM generation_requests
+                   JOIN jobs ON jobs.id = generation_requests.job_id
+                   WHERE generation_requests.idempotency_key = ?""",
+                (idempotency_key,),
+            ).fetchone()
+        if row is None:
+            cursor = db.execute(
+                "INSERT INTO jobs (topic, audience, target_seconds) VALUES (?, ?, ?)",
+                (payload.topic.strip(), payload.audience.strip(), payload.target_seconds),
+            )
+            job_id = cursor.lastrowid
+            if idempotency_key:
+                db.execute(
+                    "INSERT INTO generation_requests (idempotency_key, job_id) VALUES (?, ?)",
+                    (idempotency_key, job_id),
+                )
+            row = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            replayed = False
+        else:
+            replayed = True
     return {"job_id": row["id"], "status": row["status"],
+            "replayed": replayed,
             "status_url": f"/api/jobs/{row['id']}",
             "message": "Üretim kuyruğa alındı; tamamlanınca MP4 yolu iş kaydında görünecek."}
 
