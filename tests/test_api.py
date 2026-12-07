@@ -10,12 +10,14 @@ def test_health():
     assert response.json()["status"] == "ok"
 
 
-def test_create_and_read_job():
+def test_create_and_read_job(monkeypatch):
+    monkeypatch.setattr("app.main.settings.api_token", "test-api-token")
+    headers = {"Authorization": "Bearer test-api-token"}
     with TestClient(app) as client:
-        created = client.post("/api/jobs", json={"topic": "Türkçe teknoloji gündemi"})
+        created = client.post("/api/jobs", json={"topic": "Türkçe teknoloji gündemi"}, headers=headers)
         assert created.status_code == 201
         job_id = created.json()["id"]
-        fetched = client.get(f"/api/jobs/{job_id}")
+        fetched = client.get(f"/api/jobs/{job_id}", headers=headers)
     assert fetched.status_code == 200
     assert fetched.json()["topic"] == "Türkçe teknoloji gündemi"
 
@@ -75,3 +77,22 @@ def test_readiness_marks_missing_providers(monkeypatch):
     assert result["checks"]["model_provider"] is False
     assert result["checks"]["turkish_tts"] is False
     assert result["checks"]["ffmpeg"] is False
+
+
+def test_job_endpoints_reject_missing_or_invalid_token(monkeypatch):
+    monkeypatch.setattr("app.main.settings.api_token", "expected-token")
+    with TestClient(app) as client:
+        create = client.post("/api/jobs", json={"topic": "Gizli konu"})
+        listing = client.get("/api/jobs")
+        invalid = client.get("/api/jobs", headers={"Authorization": "Bearer wrong-token"})
+    assert create.status_code == 401
+    assert listing.status_code == 401
+    assert invalid.status_code == 401
+
+
+def test_job_endpoints_accept_valid_bearer_token(monkeypatch):
+    monkeypatch.setattr("app.main.settings.api_token", "expected-token")
+    headers = {"Authorization": "Bearer expected-token"}
+    with TestClient(app) as client:
+        response = client.post("/api/jobs", json={"topic": "Yetkili istek"}, headers=headers)
+    assert response.status_code == 201
