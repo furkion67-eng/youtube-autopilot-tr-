@@ -246,7 +246,7 @@ def readiness():
     token_is_persistent = _is_persistent_file(token_file, volume_mount)
     checks = {
         "output_storage_persistent": output_is_persistent,
-        "youtube_oauth_token_persistent": token_is_persistent and token_path.is_file(),
+        "youtube_oauth_token_persistent": token_is_persistent,
         "api_authentication": bool(settings.api_token),
         "model_provider": bool(os.getenv("MODEL_API_KEY")),
         "turkish_tts": bool(os.getenv("ELEVENLABS_API_KEY") and os.getenv("ELEVENLABS_VOICE_ID")),
