@@ -30,7 +30,7 @@ def test_worker_processes_queued_job_without_publishing(monkeypatch, tmp_path):
     assert saved["draft"]["title"] == "Bilim"
 
 
-def test_worker_records_provider_failure(monkeypatch, tmp_path):
+def test_worker_records_provider_failure_and_requeues(monkeypatch, tmp_path):
     setup_database(monkeypatch, tmp_path)
     with db.connect() as conn:
         conn.execute("INSERT INTO jobs(topic) VALUES ('Eksik API anahtarı')")
@@ -41,9 +41,10 @@ def test_worker_records_provider_failure(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="MODEL_API_KEY"):
         worker.process_one("test-worker")
     with db.connect() as conn:
-        row = conn.execute("SELECT status, error FROM jobs WHERE id=1").fetchone()
-    assert row["status"] == "failed"
-    assert row["error"] == "RuntimeError: sağlayıcı işlemi başarısız"
+        row = conn.execute("SELECT status, error, attempts FROM jobs WHERE id=1").fetchone()
+    assert row["status"] == "queued"
+    assert row["attempts"] == 1
+    assert row["error"] == "İşlem başarısız; yeniden denenecek."
     assert "MODEL_API_KEY" not in row["error"]
 
 
