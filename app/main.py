@@ -9,6 +9,7 @@ from app.config import settings
 from app.db import connect, init_db
 from app.schemas import JobCreate
 from app.pipeline_schemas import GenerateRequest, RenderRequest, PublishRequest
+from app.dashboard import router as dashboard_router
 
 
 @asynccontextmanager
@@ -33,6 +34,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
+app.include_router(dashboard_router)
 
 
 def _is_persistent_file(path: str | Path, mount_path: str) -> bool:
