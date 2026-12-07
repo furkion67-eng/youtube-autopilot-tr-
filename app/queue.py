@@ -37,16 +37,37 @@ def claim_next_job(worker_id: str, lease_seconds: int = 300) -> dict | None:
         return dict(claimed)
 
 
-def finish_job(job_id: int, worker_id: str, success: bool, error: str | None = None, result: dict | None = None) -> bool:
-    """Complete only a job still leased by this worker (prevents stale workers)."""
-    status = "completed" if success else "failed"
+def finish_job(
+    job_id: int,
+    worker_id: str,
+    success: bool,
+    error: str | None = None,
+    result: dict | None = None,
+    max_attempts: int = 3,
+) -> bool:
+    """Finish a lease; transient failures return to queue, capped at max_attempts."""
+    if not 1 <= max_attempts <= 10:
+        raise ValueError("max_attempts 1-10 arasında olmalı")
     with connect() as db:
+        row = db.execute(
+            "SELECT attempts FROM jobs WHERE id=? AND status='processing' AND worker_id=?",
+            (job_id, worker_id),
+        ).fetchone()
+        if row is None:
+            return False
+        if success:
+            status = "completed"
+            safe_error = None
+            result_json = json.dumps(result, ensure_ascii=False) if result is not None else None
+        else:
+            status = "queued" if row["attempts"] < max_attempts else "failed"
+            # Never persist provider response text, request metadata, or credentials.
+            safe_error = "İşlem başarısız; yeniden denenecek." if status == "queued" else "Maksimum deneme sayısı aşıldı."
+            result_json = None
         cursor = db.execute(
             """UPDATE jobs SET status=?, lease_until=NULL, worker_id=NULL,
                error=?, result_json=?, updated_at=CURRENT_TIMESTAMP
                WHERE id=? AND status='processing' AND worker_id=?""",
-            (status, (error or "")[:1000] or None,
-             json.dumps(result, ensure_ascii=False) if success and result is not None else None,
-             job_id, worker_id),
+            (status, safe_error, result_json, job_id, worker_id),
         )
         return cursor.rowcount == 1
