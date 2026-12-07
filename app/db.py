@@ -54,3 +54,11 @@ def init_db() -> None:
             if name not in columns:
                 db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
         db.execute("CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(status, created_at, id)")
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS generation_requests (
+                idempotency_key TEXT PRIMARY KEY,
+                job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
