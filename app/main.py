@@ -253,9 +253,11 @@ def readiness():
     output_is_persistent = _is_persistent_path(output_dir, volume_mount)
     database_is_persistent = _is_persistent_path(database_file, volume_mount)
     token_is_persistent = _is_persistent_file(token_file, volume_mount)
+    client_file_is_persistent = _is_persistent_file(client_file, volume_mount)
     checks = {
         "database_storage_persistent": database_is_persistent,
         "output_storage_persistent": output_is_persistent,
+        "youtube_oauth_client_file_persistent": client_file_is_persistent,
         "youtube_oauth_token_persistent": token_is_persistent,
         "api_authentication": bool(settings.api_token),
         "model_provider": bool(os.getenv("MODEL_API_KEY")),
@@ -267,7 +269,7 @@ def readiness():
     }
     return {
         "status": "ready" if all(checks[name] for name in (
-            "database_storage_persistent", "output_storage_persistent", "api_authentication", "model_provider", "turkish_tts", "ffmpeg", "youtube_oauth_client_file",
+            "database_storage_persistent", "output_storage_persistent", "api_authentication", "model_provider", "turkish_tts", "ffmpeg", "youtube_oauth_client_file", "youtube_oauth_client_file_persistent",
             "youtube_oauth_token_file", "youtube_oauth_token_persistent"
         )) else "needs_configuration",
         "checks": checks,
