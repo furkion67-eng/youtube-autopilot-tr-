@@ -138,9 +138,9 @@ def test_readiness_accepts_output_inside_persistent_volume(monkeypatch, tmp_path
     volume = tmp_path / "volume"
     output = volume / "output"
     output.mkdir(parents=True)
-    client = tmp_path / "client.json"
+    client = volume / "client.json"
     client.write_text("{}")
-    token = tmp_path / "token.json"
+    token = volume / "token.json"
     token.write_text("{}")
     monkeypatch.setenv("OUTPUT_DIR", str(output))
     monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(volume))
