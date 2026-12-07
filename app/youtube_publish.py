@@ -107,7 +107,8 @@ def upload_video(path: str, title: str, description: str = "", tags: list[str] |
         raise RuntimeError("YouTube istemcisi eksik; requirements içindeki Google API paketlerini kurun.") from exc
 
     scopes = ["https://www.googleapis.com/auth/youtube.upload"]
-    token_path = _secure_token_file(token)\n    creds = Credentials.from_authorized_user_file(str(token_path), scopes)
+    token_path = _secure_token_file(token)
+    creds = Credentials.from_authorized_user_file(str(token_path), scopes)
     if creds and creds.expired and creds.refresh_token:
         creds.refresh(Request())
         _persist_refreshed_credentials(creds, token)
