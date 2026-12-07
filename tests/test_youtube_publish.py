@@ -37,3 +37,36 @@ def test_publish_rejects_empty_mp4(tmp_path, monkeypatch):
     monkeypatch.setenv("OUTPUT_DIR", str(output))
     with pytest.raises(FileNotFoundError, match="boş"):
         upload_video(str(video), "Başlık", approved=True)
+
+
+def test_oauth_token_permissions_are_restricted(tmp_path):
+    import os
+    from app.youtube_publish import _secure_token_file
+
+    token = tmp_path / "token.json"
+    token.write_text("{}")
+    os.chmod(token, 0o644)
+
+    _secure_token_file(token)
+
+    assert os.stat(token).st_mode & 0o777 == 0o600
+
+
+def test_oauth_token_permissions_fail_closed(tmp_path, monkeypatch):
+    from app.youtube_publish import _secure_token_file
+
+    token = tmp_path / "token.json"
+    token.write_text("{}")
+    monkeypatch.setattr(
+        "app.youtube_publish.os.chmod",
+        lambda *_: (_ for _ in ()).throw(PermissionError()),
+    )
+    with pytest.raises(RuntimeError, match="güvenli hale getirilemedi"):
+        _secure_token_file(token)
+
+
+def test_oauth_token_file_must_exist(tmp_path):
+    from app.youtube_publish import _secure_token_file
+
+    with pytest.raises(RuntimeError, match="bulunamadı"):
+        _secure_token_file(tmp_path / "missing.json")
