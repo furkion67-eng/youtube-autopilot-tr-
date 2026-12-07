@@ -33,6 +33,19 @@ def test_health_reports_storage_checks(monkeypatch, tmp_path):
     assert response.json()["checks"] == {"database": "ok", "output_storage": "ok"}
 
 
+def test_health_rejects_writable_but_ephemeral_storage(monkeypatch, tmp_path):
+    mount = tmp_path / "volume"
+    mount.mkdir()
+    monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(mount))
+    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "ephemeral-output"))
+    monkeypatch.setattr("app.main.settings.database_path", str(tmp_path / "ephemeral.sqlite3"))
+    with TestClient(app) as client:
+        response = client.get("/health")
+    assert response.status_code == 503
+    assert response.json()["checks"]["database"] == "error"
+    assert response.json()["checks"]["output_storage"] == "error"
+
+
 def test_health_fails_when_output_storage_is_unwritable(monkeypatch, tmp_path):
     # A regular file cannot be used as an output directory.
     blocked = tmp_path / "not-a-directory"
