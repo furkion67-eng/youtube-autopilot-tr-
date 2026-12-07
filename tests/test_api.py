@@ -181,3 +181,31 @@ def test_create_short_rejects_malformed_idempotency_key(monkeypatch):
     with TestClient(app) as client:
         response = client.post("/api/create", json={"topic": "Yapay zekâ gündemi"}, headers=headers)
     assert response.status_code == 422
+
+
+def test_readiness_rejects_oauth_client_outside_persistent_volume(monkeypatch, tmp_path):
+    from app.main import readiness, settings
+
+    volume = tmp_path / "volume"
+    volume.mkdir()
+    output = volume / "output"
+    output.mkdir()
+    token = volume / "token.json"
+    token.write_text("{}")
+    client = tmp_path / "oauth-client.json"
+    client.write_text("{}")
+    monkeypatch.setenv("OUTPUT_DIR", str(output))
+    monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(volume))
+    monkeypatch.setattr(settings, "database_path", str(volume / "autopilot.sqlite3"))
+    monkeypatch.setattr(settings, "api_token", "test-api-token")
+    monkeypatch.setenv("MODEL_API_KEY", "configured")
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "configured")
+    monkeypatch.setenv("ELEVENLABS_VOICE_ID", "voice")
+    monkeypatch.setenv("YOUTUBE_CLIENT_SECRETS", str(client))
+    monkeypatch.setenv("YOUTUBE_TOKEN_FILE", str(token))
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/" + name)
+
+    result = readiness()
+    assert result["checks"]["youtube_oauth_client_file"] is True
+    assert result["checks"]["youtube_oauth_client_file_persistent"] is False
+    assert result["status"] == "needs_configuration"
