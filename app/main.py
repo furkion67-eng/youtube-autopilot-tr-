@@ -196,7 +196,14 @@ def readiness():
 
     client_file = os.getenv("YOUTUBE_CLIENT_SECRETS", "")
     token_file = os.getenv("YOUTUBE_TOKEN_FILE", "token.json")
+    output_dir = Path(os.getenv("OUTPUT_DIR", "output")).resolve()
+    volume_mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "")
+    try:
+        output_is_persistent = bool(volume_mount) and output_dir.is_relative_to(Path(volume_mount).resolve())
+    except (OSError, ValueError):
+        output_is_persistent = False
     checks = {
+        "output_storage_persistent": output_is_persistent,
         "api_authentication": bool(settings.api_token),
         "model_provider": bool(os.getenv("MODEL_API_KEY")),
         "turkish_tts": bool(os.getenv("ELEVENLABS_API_KEY") and os.getenv("ELEVENLABS_VOICE_ID")),
@@ -207,7 +214,7 @@ def readiness():
     }
     return {
         "status": "ready" if all(checks[name] for name in (
-            "api_authentication", "model_provider", "turkish_tts", "ffmpeg", "youtube_oauth_client_file",
+            "output_storage_persistent", "api_authentication", "model_provider", "turkish_tts", "ffmpeg", "youtube_oauth_client_file",
             "youtube_oauth_token_file"
         )) else "needs_configuration",
         "checks": checks,
