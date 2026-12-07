@@ -34,6 +34,16 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 
 
+def _require_api_token(authorization: str | None) -> None:
+    """Protect job data and expensive generation endpoints with the service token."""
+    import hmac
+
+    expected = settings.api_token
+    supplied = (authorization or "").removeprefix("Bearer ").strip()
+    if not expected or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="API authentication required")
+
+
 @app.get("/health")
 def health():
     # A process-level 200 is not enough: verify the persistent DB and output
@@ -68,7 +78,8 @@ def health():
 
 
 @app.post("/api/jobs", status_code=201)
-def create_job(payload: JobCreate):
+def create_job(payload: JobCreate, authorization: str | None = Header(default=None)):
+    _require_api_token(authorization)
     with connect() as db:
         cursor = db.execute(
             "INSERT INTO jobs (topic) VALUES (?)",
@@ -79,14 +90,16 @@ def create_job(payload: JobCreate):
 
 
 @app.get("/api/jobs")
-def list_jobs():
+def list_jobs(authorization: str | None = Header(default=None)):
+    _require_api_token(authorization)
     with connect() as db:
         rows = db.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 100").fetchall()
     return [dict(row) for row in rows]
 
 
 @app.get("/api/jobs/{job_id}")
-def get_job(job_id: int):
+def get_job(job_id: int, authorization: str | None = Header(default=None)):
+    _require_api_token(authorization)
     with connect() as db:
         row = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if row is None:
@@ -95,7 +108,8 @@ def get_job(job_id: int):
 
 
 @app.post("/api/render")
-def render(payload: "RenderRequest"):
+def render(payload: "RenderRequest", authorization: str | None = Header(default=None)):
+    _require_api_token(authorization)
     from app.pipeline_schemas import RenderRequest
     from app.video_pipeline import render_video
     if payload.aspect not in {"9:16", "16:9"}:
@@ -128,7 +142,8 @@ def publish(payload: "PublishRequest", authorization: str | None = Header(defaul
 
 
 @app.post("/api/create", status_code=202)
-def create_short(payload: GenerateRequest):
+def create_short(payload: GenerateRequest, authorization: str | None = Header(default=None)):
+    _require_api_token(authorization)
     """Queue generation durably; the in-process worker performs providers/rendering."""
     with connect() as db:
         cursor = db.execute(
