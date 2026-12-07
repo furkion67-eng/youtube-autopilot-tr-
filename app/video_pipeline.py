@@ -64,6 +64,10 @@ def write_scene_subtitles(scenes: list[str], duration: float, output: Path) -> P
     """Write a UTF-8 SRT sidecar with deterministic scene-aligned captions."""
     if not scenes or duration <= 0:
         raise ValueError("Altyazı için sahne ve pozitif süre gerekli.")
+    if any(not isinstance(caption, str) or not caption.strip() for caption in scenes):
+        raise ValueError("Her altyazı sahnesi boş olmayan metin içermeli.")
+    if duration * 1000 < len(scenes):
+        raise ValueError("Her altyazı sahnesine en az 1 ms süre ayrılmalı.")
 
     def stamp(seconds: float) -> str:
         millis = max(0, round(seconds * 1000))
