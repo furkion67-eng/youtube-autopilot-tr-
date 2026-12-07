@@ -77,8 +77,8 @@ def write_scene_subtitles(scenes: list[str], duration: float, output: Path) -> P
     for index, caption in enumerate(scenes, 1):
         start = (index - 1) * segment
         end = duration if index == len(scenes) else index * segment
-        blocks.append(f"{index}\\n{stamp(start)} --> {stamp(end)}\\n{caption.strip()}\\n")
-    output.write_text("\\n".join(blocks), encoding="utf-8")
+        blocks.append(f"{index}\n{stamp(start)} --> {stamp(end)}\n{caption.strip()}\n")
+    output.write_text("\n".join(blocks), encoding="utf-8")
     return output
 
 
