@@ -10,13 +10,17 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      # This repository uses Git SHA-256 object format; actions/checkout (Git SHA-1)
-      # cannot fetch it. Download the source archive instead of cloning with Git.
-      - name: Download source archive
+      # Git checkout is intentionally avoided for this SHA-256 object-format
+      # repository. Fetch the archive for the exact event commit, never main:
+      # otherwise pull_request runs can silently test unrelated code.
+      - name: Download tested commit archive
+        env:
+          SOURCE_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           mkdir -p source
           curl --fail --location --retry 3 \
-            https://github.com/furkion67-eng/youtube-autopilot-tr-/archive/refs/heads/main.tar.gz \
+            "https://github.com/furkion67-eng/youtube-autopilot-tr-/archive/${SOURCE_SHA}.tar.gz" \
             --output /tmp/source.tar.gz
           tar -xzf /tmp/source.tar.gz --strip-components=1 -C source
       - uses: actions/setup-python@v5
