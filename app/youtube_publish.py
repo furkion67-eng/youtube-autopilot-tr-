@@ -3,7 +3,29 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 from pathlib import Path
+
+
+def _persist_refreshed_credentials(credentials, token_path: str | Path) -> None:
+    """Atomically persist refreshed OAuth credentials without exposing their contents."""
+    target = Path(token_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".oauth-refresh-", dir=target.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(credentials.to_json())
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+        os.chmod(target, 0o600)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def _validate_mp4(video: Path) -> None:
@@ -51,14 +73,12 @@ def upload_video(path: str, title: str, description: str = "", tags: list[str] |
     if len(title.strip()) < 3:
         raise ValueError("YouTube başlığı en az 3 karakter olmalı.")
 
-    # Validate media before OAuth/API calls so placeholder or corrupt files cannot be uploaded.
     _validate_mp4(video)
 
-    credentials = os.getenv("YOUTUBE_CLIENT_SECRETS")
+    client_file = os.getenv("YOUTUBE_CLIENT_SECRETS")
     token = os.getenv("YOUTUBE_TOKEN_FILE", "token.json")
-    if not credentials or not Path(credentials).is_file():
+    if not client_file or not Path(client_file).is_file():
         raise RuntimeError("YOUTUBE_CLIENT_SECRETS dosyası yapılandırılmamış.")
-    # Railway is headless: never launch a localhost OAuth callback server in a request.
     if not Path(token).is_file():
         raise RuntimeError(
             "YouTube OAuth tamamlanmamış: güvenilir yerel ortamda youtube.upload "
@@ -78,6 +98,7 @@ def upload_video(path: str, title: str, description: str = "", tags: list[str] |
     creds = Credentials.from_authorized_user_file(token, scopes)
     if creds and creds.expired and creds.refresh_token:
         creds.refresh(Request())
+        _persist_refreshed_credentials(creds, token)
     if not creds.valid:
         raise RuntimeError(
             "YouTube OAuth token geçersiz veya yenilenemiyor; güvenilir ortamda yeniden "
