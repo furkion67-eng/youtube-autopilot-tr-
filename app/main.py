@@ -47,6 +47,16 @@ def _is_persistent_file(path: str | Path, mount_path: str) -> bool:
         return False
 
 
+def _is_persistent_path(path: str | Path, mount_path: str) -> bool:
+    """Check that a configured storage path is contained by the Railway volume."""
+    if not mount_path:
+        return False
+    try:
+        return Path(path).resolve().is_relative_to(Path(mount_path).resolve())
+    except (OSError, ValueError):
+        return False
+
+
 def _require_api_token(authorization: str | None) -> None:
     """Protect job data and expensive generation endpoints with the service token."""
     import hmac
@@ -240,13 +250,8 @@ def readiness():
     output_dir = Path(os.getenv("OUTPUT_DIR", "output")).resolve()
     database_file = Path(settings.database_path).resolve()
     volume_mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "")
-    try:
-        mount = Path(volume_mount).resolve() if volume_mount else None
-        output_is_persistent = bool(mount) and output_dir.is_relative_to(mount)
-        database_is_persistent = bool(mount) and database_file.is_relative_to(mount)
-    except (OSError, ValueError):
-        output_is_persistent = False
-        database_is_persistent = False
+    output_is_persistent = _is_persistent_path(output_dir, volume_mount)
+    database_is_persistent = _is_persistent_path(database_file, volume_mount)
     token_is_persistent = _is_persistent_file(token_file, volume_mount)
     checks = {
         "database_storage_persistent": database_is_persistent,
