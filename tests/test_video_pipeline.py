@@ -58,3 +58,14 @@ def test_scene_subtitles_are_valid_utf8_srt(tmp_path):
     assert text.startswith("1\n00:00:00,000 --> 00:00:05,000\n")
     assert "\\n" not in text
     assert text.count("\n\n") == 1
+
+
+@pytest.mark.parametrize("scenes,duration", [
+    (["Geçerli sahne", "   "], 10.0),
+    (["Bir", "İki"], 0.001),
+])
+def test_scene_subtitles_reject_invalid_cues(tmp_path, scenes, duration):
+    from app.video_pipeline import write_scene_subtitles
+
+    with pytest.raises(ValueError):
+        write_scene_subtitles(scenes, duration, tmp_path / "invalid.srt")
