@@ -29,17 +29,17 @@ def _persist_refreshed_credentials(credentials, token_path: str | Path) -> None:
 
 
 def _validate_mp4(video: Path) -> None:
-    """Reject corrupt or non-MP4 files before they reach the YouTube API."""
+    """Require a decodable MP4 container with real video and audio streams."""
+    import json
+
     try:
         probe = subprocess.run(
             [
-                "ffprobe", "-v", "error", "-show_entries", "format=format_name",
-                "-of", "default=noprint_wrappers=1:nokey=1", str(video),
+                "ffprobe", "-v", "error", "-show_entries",
+                "format=format_name,duration:stream=codec_type,width,height",
+                "-of", "json", str(video),
             ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
+            check=True, capture_output=True, text=True, timeout=30,
         )
     except FileNotFoundError as exc:
         raise RuntimeError("MP4 doğrulaması için ffprobe gerekli; FFmpeg paketini kurun.") from exc
@@ -48,9 +48,28 @@ def _validate_mp4(video: Path) -> None:
     except subprocess.CalledProcessError as exc:
         raise ValueError("Video dosyası bozuk veya FFmpeg tarafından okunamıyor.") from exc
 
-    formats = {name.strip() for name in probe.stdout.strip().split(",")}
-    if "mp4" not in formats and "mov" not in formats:
-        raise ValueError("Yalnızca doğrulanmış MP4/MOV kapsayıcısı yüklenebilir.")
+    try:
+        metadata = json.loads(probe.stdout)
+        formats = set((metadata.get("format", {}).get("format_name") or "").split(","))
+        streams = metadata.get("streams") or []
+        video_streams = [s for s in streams if s.get("codec_type") == "video"]
+        audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
+        duration = float(metadata.get("format", {}).get("duration") or 0)
+        dimensions_valid = any(
+            int(s.get("width") or 0) > 0 and int(s.get("height") or 0) > 0
+            for s in video_streams
+        )
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("ffprobe geçerli medya bilgisi döndürmedi.") from exc
+
+    if not ({"mp4", "mov"} & formats):
+        raise ValueError("Yalnızca MP4/MOV kapsayıcısı yüklenebilir.")
+    if not video_streams or not dimensions_valid:
+        raise ValueError("Yükleme için geçerli görüntü akışı ve çözünürlük gerekli.")
+    if not audio_streams:
+        raise ValueError("Yükleme için ses akışı bulunmalı.")
+    if duration <= 0:
+        raise ValueError("Video süresi geçersiz.")
 
 
 def _secure_token_file(token_path: str | Path) -> Path:
