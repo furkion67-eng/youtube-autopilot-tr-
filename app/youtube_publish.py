@@ -53,6 +53,18 @@ def _validate_mp4(video: Path) -> None:
         raise ValueError("Yalnızca doğrulanmış MP4/MOV kapsayıcısı yüklenebilir.")
 
 
+def _secure_token_file(token_path: str | Path) -> Path:
+    """Restrict an existing OAuth token to its owner on POSIX deployments."""
+    target = Path(token_path)
+    if not target.is_file():
+        raise RuntimeError("YouTube OAuth token dosyası bulunamadı.")
+    try:
+        os.chmod(target, 0o600)
+    except OSError as exc:
+        raise RuntimeError("YouTube OAuth token dosya izinleri güvenli hale getirilemedi.") from exc
+    return target
+
+
 def upload_video(path: str, title: str, description: str = "", tags: list[str] | None = None,
                  privacy: str = "private", approved: bool = False) -> dict:
     if not approved:
@@ -95,7 +107,7 @@ def upload_video(path: str, title: str, description: str = "", tags: list[str] |
         raise RuntimeError("YouTube istemcisi eksik; requirements içindeki Google API paketlerini kurun.") from exc
 
     scopes = ["https://www.googleapis.com/auth/youtube.upload"]
-    creds = Credentials.from_authorized_user_file(token, scopes)
+    token_path = _secure_token_file(token)\n    creds = Credentials.from_authorized_user_file(str(token_path), scopes)
     if creds and creds.expired and creds.refresh_token:
         creds.refresh(Request())
         _persist_refreshed_credentials(creds, token)
