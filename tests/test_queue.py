@@ -57,3 +57,25 @@ def test_successful_result_is_persisted_as_json(monkeypatch, tmp_path):
         row = conn.execute("SELECT result_json FROM jobs WHERE id=?", (job["id"],)).fetchone()
     import json
     assert json.loads(row["result_json"]) == result
+
+
+def test_transient_failure_is_requeued_and_eventually_dead_lettered(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    with db.connect() as conn:
+        conn.execute("INSERT INTO jobs(topic) VALUES ('yeniden deneme')")
+    first = claim_next_job("worker-a")
+    assert finish_job(first["id"], "worker-a", False, "secret provider response") is True
+    with db.connect() as conn:
+        row = conn.execute("SELECT status, error, attempts FROM jobs WHERE id=?", (first["id"],)).fetchone()
+    assert row["status"] == "queued"
+    assert row["attempts"] == 1
+    assert "secret" not in row["error"]
+    second = claim_next_job("worker-b")
+    assert finish_job(second["id"], "worker-b", False, "another secret") is True
+    third = claim_next_job("worker-c")
+    assert finish_job(third["id"], "worker-c", False, "last secret") is True
+    with db.connect() as conn:
+        row = conn.execute("SELECT status, error, attempts FROM jobs WHERE id=?", (first["id"],)).fetchone()
+    assert row["status"] == "failed"
+    assert row["attempts"] == 3
+    assert row["error"] == "Maksimum deneme sayısı aşıldı."
