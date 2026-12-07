@@ -58,23 +58,31 @@ def upload_video(path: str, title: str, description: str = "", tags: list[str] |
     token = os.getenv("YOUTUBE_TOKEN_FILE", "token.json")
     if not credentials or not Path(credentials).is_file():
         raise RuntimeError("YOUTUBE_CLIENT_SECRETS dosyası yapılandırılmamış.")
+    # Railway is headless: never launch a localhost OAuth callback server in a request.
+    if not Path(token).is_file():
+        raise RuntimeError(
+            "YouTube OAuth tamamlanmamış: güvenilir yerel ortamda youtube.upload "
+            "izniyle OAuth akışını tamamlayın ve token dosyasını Railway'e güvenli "
+            "volume/secret mount olarak bağlayın (YOUTUBE_TOKEN_FILE)."
+        )
+
     try:
         from googleapiclient.discovery import build
         from googleapiclient.http import MediaFileUpload
-        from google_auth_oauthlib.flow import InstalledAppFlow
         from google.auth.transport.requests import Request
         from google.oauth2.credentials import Credentials
     except ImportError as exc:
         raise RuntimeError("YouTube istemcisi eksik; requirements içindeki Google API paketlerini kurun.") from exc
 
     scopes = ["https://www.googleapis.com/auth/youtube.upload"]
-    creds = Credentials.from_authorized_user_file(token, scopes) if Path(token).is_file() else None
+    creds = Credentials.from_authorized_user_file(token, scopes)
     if creds and creds.expired and creds.refresh_token:
         creds.refresh(Request())
-    if not creds or not creds.valid:
-        flow = InstalledAppFlow.from_client_secrets_file(credentials, scopes)
-        creds = flow.run_local_server(port=0, open_browser=False)
-        Path(token).write_text(creds.to_json(), encoding="utf-8")
+    if not creds.valid:
+        raise RuntimeError(
+            "YouTube OAuth token geçersiz veya yenilenemiyor; güvenilir ortamda yeniden "
+            "yetkilendirin ve güncel token dosyasını güvenli biçimde bağlayın."
+        )
     youtube = build("youtube", "v3", credentials=creds)
     body = {
         "snippet": {"title": title[:100], "description": description[:5000],
