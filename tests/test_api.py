@@ -209,3 +209,14 @@ def test_readiness_rejects_oauth_client_outside_persistent_volume(monkeypatch, t
     assert result["checks"]["youtube_oauth_client_file"] is True
     assert result["checks"]["youtube_oauth_client_file_persistent"] is False
     assert result["status"] == "needs_configuration"
+
+
+def test_browser_dashboard_is_served_without_exposing_credentials():
+    with TestClient(app) as client:
+        response = client.get("/")
+    assert response.status_code == 200
+    assert "YouTube Autopilot TR" in response.text
+    assert "API_TOKEN" in response.text
+    assert "sessionStorage" not in response.text
+    assert "/api/create" in response.text
+    assert response.headers["content-type"].startswith("text/html")
