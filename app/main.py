@@ -197,6 +197,7 @@ def readiness():
     client_file = os.getenv("YOUTUBE_CLIENT_SECRETS", "")
     token_file = os.getenv("YOUTUBE_TOKEN_FILE", "token.json")
     checks = {
+        "api_authentication": bool(settings.api_token),
         "model_provider": bool(os.getenv("MODEL_API_KEY")),
         "turkish_tts": bool(os.getenv("ELEVENLABS_API_KEY") and os.getenv("ELEVENLABS_VOICE_ID")),
         "ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
@@ -206,7 +207,7 @@ def readiness():
     }
     return {
         "status": "ready" if all(checks[name] for name in (
-            "model_provider", "turkish_tts", "ffmpeg", "youtube_oauth_client_file",
+            "api_authentication", "model_provider", "turkish_tts", "ffmpeg", "youtube_oauth_client_file",
             "youtube_oauth_token_file"
         )) else "needs_configuration",
         "checks": checks,
