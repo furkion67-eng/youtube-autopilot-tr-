@@ -69,3 +69,38 @@ def test_scene_subtitles_reject_invalid_cues(tmp_path, scenes, duration):
 
     with pytest.raises(ValueError):
         write_scene_subtitles(scenes, duration, tmp_path / "invalid.srt")
+
+
+def test_tts_rejects_non_mp3_success_response(tmp_path, monkeypatch):
+    import app.video_pipeline as pipeline
+
+    class Response:
+        content = b"<html>provider error</html>"
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+    monkeypatch.setenv("ELEVENLABS_VOICE_ID", "test-voice")
+    monkeypatch.setattr(pipeline.requests, "post", lambda *args, **kwargs: Response())
+    output = tmp_path / "voice.mp3"
+
+    with pytest.raises(RuntimeError, match="geçerli MP3"):
+        pipeline.synthesize_turkish("Türkçe test metni", output)
+    assert not output.exists()
+
+
+def test_tts_persists_valid_mp3_payload(tmp_path, monkeypatch):
+    import app.video_pipeline as pipeline
+
+    class Response:
+        content = b"ID3" + b"\x04\x00\x00" + b"\x00\x00\x00\x00" + b"audio"
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+    monkeypatch.setenv("ELEVENLABS_VOICE_ID", "test-voice")
+    monkeypatch.setattr(pipeline.requests, "post", lambda *args, **kwargs: Response())
+    output = tmp_path / "voice.mp3"
+
+    pipeline.synthesize_turkish("Türkçe test metni", output)
+    assert output.read_bytes().startswith(b"ID3")
