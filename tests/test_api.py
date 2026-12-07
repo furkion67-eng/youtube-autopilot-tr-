@@ -27,6 +27,7 @@ def test_health_reports_storage_checks(monkeypatch, tmp_path):
     persistent_output.mkdir()
     monkeypatch.setenv("OUTPUT_DIR", str(persistent_output))
     monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(tmp_path))
+    monkeypatch.setattr("app.main.settings.database_path", str(tmp_path / "autopilot.sqlite3"))
     with TestClient(app) as client:
         response = client.get("/health")
     assert response.status_code == 200
