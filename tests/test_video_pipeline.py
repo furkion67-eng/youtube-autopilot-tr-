@@ -55,3 +55,6 @@ def test_scene_subtitles_are_valid_utf8_srt(tmp_path):
     assert "00:00:00,000 --> 00:00:05,000" in text
     assert "00:00:05,000 --> 00:00:10,000" in text
     assert "İlk sahne" in text and "İkinci sahne" in text
+    assert text.startswith("1\n00:00:00,000 --> 00:00:05,000\n")
+    assert "\\n" not in text
+    assert text.count("\n\n") == 1
