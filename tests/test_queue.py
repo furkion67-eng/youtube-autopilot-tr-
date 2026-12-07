@@ -102,3 +102,22 @@ def test_expired_final_attempt_is_dead_lettered_not_reclaimed(monkeypatch, tmp_p
     assert row["worker_id"] is None
     assert row["lease_until"] is None
     assert row["error"] == "Maksimum deneme sayısı aşıldı."
+
+
+
+def test_expired_worker_cannot_finish_even_before_reclaim(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    with db.connect() as conn:
+        conn.execute("INSERT INTO jobs(topic) VALUES ('expired ownership')")
+    job = claim_next_job("worker-old", lease_seconds=10)
+    expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+    with db.connect() as conn:
+        conn.execute("UPDATE jobs SET lease_until=? WHERE id=?", (expired, job["id"]))
+
+    # Expiry itself revokes ownership; a replacement worker need not have
+    # claimed the row yet for the old worker's late result to be rejected.
+    assert finish_job(job["id"], "worker-old", True, result={"video": "stale"}) is False
+    replacement = claim_next_job("worker-new", lease_seconds=30)
+    assert replacement["id"] == job["id"]
+    assert replacement["worker_id"] == "worker-new"
+    assert replacement["attempts"] == 2
