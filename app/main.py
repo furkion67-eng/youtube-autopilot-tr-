@@ -78,9 +78,14 @@ def health():
     from pathlib import Path
 
     checks = {"database": "ok", "output_storage": "ok"}
+    volume_mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "")
     try:
         with connect() as db:
             db.execute("SELECT 1").fetchone()
+        # On Railway, a writable SQLite file is insufficient if it lives in
+        # the container layer: it would disappear on the next deployment.
+        if volume_mount and not _is_persistent_file(settings.database_path, volume_mount):
+            checks["database"] = "error"
     except Exception:
         checks["database"] = "error"
 
@@ -89,6 +94,8 @@ def health():
         output_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(prefix=".health-", dir=output_dir):
             pass
+        if volume_mount and not _is_persistent_path(output_dir, volume_mount):
+            checks["output_storage"] = "error"
     except Exception:
         checks["output_storage"] = "error"
 
