@@ -51,6 +51,10 @@ def test_readiness_reports_presence_only_and_keeps_public_publish_opt_in(monkeyp
     client_file.write_text('{"installed":{}}')
     token_file = tmp_path / "oauth-token.json"
     token_file.write_text('{"token":"do-not-return"}')
+    persistent_output = tmp_path / "output"
+    persistent_output.mkdir()
+    monkeypatch.setenv("OUTPUT_DIR", str(persistent_output))
+    monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(tmp_path))
     monkeypatch.setattr("app.main.settings.api_token", "test-api-token")
     monkeypatch.setenv("MODEL_API_KEY", "test-model-secret")
     monkeypatch.setenv("ELEVENLABS_API_KEY", "test-tts-secret")
@@ -64,7 +68,7 @@ def test_readiness_reports_presence_only_and_keeps_public_publish_opt_in(monkeyp
     serialized = str(result)
     assert result["status"] == "ready"
     assert result["checks"]["api_authentication"] is True
-    assert result["checks"]["output_storage_persistent"] is False
+    assert result["checks"]["output_storage_persistent"] is True
     assert result["checks"]["public_publish_opt_in"] is False
     assert "test-model-secret" not in serialized
     assert "test-tts-secret" not in serialized
