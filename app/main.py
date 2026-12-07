@@ -171,3 +171,30 @@ def worker_finish(job_id: int, worker_id: str, success: bool,
     if not finish_job(job_id, worker_id, success, error):
         raise HTTPException(status_code=409, detail="Job lease is no longer owned by this worker")
     return {"job_id": job_id, "status": "completed" if success else "failed"}
+
+
+@app.get("/api/readiness")
+def readiness():
+    """Return safe capability flags without exposing secret values or file contents."""
+    import shutil
+    from pathlib import Path
+
+    client_file = os.getenv("YOUTUBE_CLIENT_SECRETS", "")
+    token_file = os.getenv("YOUTUBE_TOKEN_FILE", "token.json")
+    checks = {
+        "model_provider": bool(os.getenv("MODEL_API_KEY")),
+        "turkish_tts": bool(os.getenv("ELEVENLABS_API_KEY") and os.getenv("ELEVENLABS_VOICE_ID")),
+        "ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
+        "youtube_oauth_client_file": bool(client_file and Path(client_file).is_file()),
+        "youtube_oauth_token_file": Path(token_file).is_file(),
+        "public_publish_opt_in": os.getenv("ALLOW_PUBLIC_PUBLISH", "").lower() == "true",
+    }
+    return {
+        "status": "ready" if all(checks[name] for name in (
+            "model_provider", "turkish_tts", "ffmpeg", "youtube_oauth_client_file",
+            "youtube_oauth_token_file"
+        )) else "needs_configuration",
+        "checks": checks,
+        "publishing_default": "approval_required",
+        "note": "Yalnızca yapılandırma varlığı raporlanır; hiçbir gizli değer veya OAuth token içeriği döndürülmez.",
+    }
