@@ -23,7 +23,10 @@ def test_create_and_read_job(monkeypatch):
 
 
 def test_health_reports_storage_checks(monkeypatch, tmp_path):
-    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "persistent-output"))
+    persistent_output = tmp_path / "persistent-output"
+    persistent_output.mkdir()
+    monkeypatch.setenv("OUTPUT_DIR", str(persistent_output))
+    monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(tmp_path))
     with TestClient(app) as client:
         response = client.get("/health")
     assert response.status_code == 200
@@ -61,6 +64,7 @@ def test_readiness_reports_presence_only_and_keeps_public_publish_opt_in(monkeyp
     serialized = str(result)
     assert result["status"] == "ready"
     assert result["checks"]["api_authentication"] is True
+    assert result["checks"]["output_storage_persistent"] is False
     assert result["checks"]["public_publish_opt_in"] is False
     assert "test-model-secret" not in serialized
     assert "test-tts-secret" not in serialized
@@ -101,3 +105,48 @@ def test_job_endpoints_accept_valid_bearer_token(monkeypatch):
     with TestClient(app) as client:
         response = client.post("/api/jobs", json={"topic": "Yetkili istek"}, headers=headers)
     assert response.status_code == 201
+
+
+def test_readiness_requires_output_inside_persistent_volume(monkeypatch, tmp_path):
+    from app.main import readiness
+
+    outside = tmp_path / "ephemeral-output"
+    outside.mkdir()
+    monkeypatch.setenv("OUTPUT_DIR", str(outside))
+    monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(tmp_path / "volume"))
+    monkeypatch.setattr("app.main.settings.api_token", "test-api-token")
+    monkeypatch.setenv("MODEL_API_KEY", "configured")
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "configured")
+    monkeypatch.setenv("ELEVENLABS_VOICE_ID", "voice")
+    monkeypatch.setenv("YOUTUBE_CLIENT_SECRETS", str(tmp_path / "client.json"))
+    monkeypatch.setenv("YOUTUBE_TOKEN_FILE", str(tmp_path / "token.json"))
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/" + name)
+
+    result = readiness()
+    assert result["checks"]["output_storage_persistent"] is False
+    assert result["status"] == "needs_configuration"
+
+
+def test_readiness_accepts_output_inside_persistent_volume(monkeypatch, tmp_path):
+    from app.main import readiness
+
+    volume = tmp_path / "volume"
+    output = volume / "output"
+    output.mkdir(parents=True)
+    client = tmp_path / "client.json"
+    client.write_text("{}")
+    token = tmp_path / "token.json"
+    token.write_text("{}")
+    monkeypatch.setenv("OUTPUT_DIR", str(output))
+    monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(volume))
+    monkeypatch.setattr("app.main.settings.api_token", "test-api-token")
+    monkeypatch.setenv("MODEL_API_KEY", "configured")
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "configured")
+    monkeypatch.setenv("ELEVENLABS_VOICE_ID", "voice")
+    monkeypatch.setenv("YOUTUBE_CLIENT_SECRETS", str(client))
+    monkeypatch.setenv("YOUTUBE_TOKEN_FILE", str(token))
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/" + name)
+
+    result = readiness()
+    assert result["checks"]["output_storage_persistent"] is True
+    assert result["status"] == "ready"
