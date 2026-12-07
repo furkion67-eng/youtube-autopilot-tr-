@@ -60,6 +60,28 @@ def synthesize_turkish(text: str, output: Path) -> None:
     output.write_bytes(response.content)
 
 
+def write_scene_subtitles(scenes: list[str], duration: float, output: Path) -> Path:
+    """Write a UTF-8 SRT sidecar with deterministic scene-aligned captions."""
+    if not scenes or duration <= 0:
+        raise ValueError("Altyazı için sahne ve pozitif süre gerekli.")
+
+    def stamp(seconds: float) -> str:
+        millis = max(0, round(seconds * 1000))
+        hours, millis = divmod(millis, 3_600_000)
+        minutes, millis = divmod(millis, 60_000)
+        secs, millis = divmod(millis, 1000)
+        return f"{hours:02}:{minutes:02}:{secs:02},{millis:03}"
+
+    segment = duration / len(scenes)
+    blocks = []
+    for index, caption in enumerate(scenes, 1):
+        start = (index - 1) * segment
+        end = duration if index == len(scenes) else index * segment
+        blocks.append(f"{index}\\n{stamp(start)} --> {stamp(end)}\\n{caption.strip()}\\n")
+    output.write_text("\\n".join(blocks), encoding="utf-8")
+    return output
+
+
 def render_video(title: str, narration: str, scenes: list[str], job_id: int, aspect: str = "9:16") -> dict[str, Any]:
     if not title.strip() or len(narration.strip()) < 30 or not scenes:
         raise ValueError("Başlık, en az 30 karakterlik anlatım ve en az bir sahne gerekli.")
@@ -91,4 +113,5 @@ def render_video(title: str, narration: str, scenes: list[str], job_id: int, asp
             "-vf", f"scale={width}:{height},format=yuv420p", "-c:v", "libx264", "-preset", "medium",
             "-r", "30", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(output)
         ], check=True, capture_output=True, text=True)
-    return {"path": str(output), "title": title, "duration_seconds": round(duration, 2), "aspect": aspect, "bytes": output.stat().st_size}
+    subtitles = write_scene_subtitles(scenes, duration, output.with_suffix(".srt"))
+    return {"path": str(output), "subtitles_path": str(subtitles), "title": title, "duration_seconds": round(duration, 2), "aspect": aspect, "bytes": output.stat().st_size}
