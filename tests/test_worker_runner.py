@@ -64,3 +64,27 @@ def test_run_loop_stops_cleanly_when_event_is_set():
 
     worker_runner.run_loop(stop, process=process, idle_seconds=1)
     assert len(calls) == 1
+
+
+def test_poll_interval_falls_back_for_malformed_configuration():
+    assert worker_runner.poll_interval("not-a-number") == 5
+    assert worker_runner.poll_interval("") == 5
+
+
+def test_run_loop_clamps_explicit_idle_override():
+    import threading
+
+    stop = threading.Event()
+    waits = []
+
+    def process(_worker):
+        return None
+
+    def wait(seconds):
+        waits.append(seconds)
+        stop.set()
+        return True
+
+    stop.wait = wait
+    worker_runner.run_loop(stop, process=process, idle_seconds=-20)
+    assert waits == [1]
