@@ -72,11 +72,26 @@ def _validate_mp4(video: Path) -> None:
         raise ValueError("Video süresi geçersiz.")
 
 
+def _require_persistent_oauth_file(path: str | Path, label: str) -> Path:
+    """Fail closed when Railway OAuth material is outside its mounted volume."""
+    target = Path(path).resolve()
+    mount_path = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+    if mount_path:
+        mount = Path(mount_path).resolve()
+        if not target.is_relative_to(mount):
+            raise PermissionError(
+                f"{label} dosyası Railway kalıcı volume içinde olmalı; "
+                "dosyayı /app/data içine taşıyıp ilgili değişkeni güncelleyin."
+            )
+    return target
+
+
 def _secure_token_file(token_path: str | Path) -> Path:
     """Restrict an existing OAuth token to its owner on POSIX deployments."""
     target = Path(token_path)
     if not target.is_file():
         raise RuntimeError("YouTube OAuth token dosyası bulunamadı.")
+    target = _require_persistent_oauth_file(target, "YouTube OAuth token")
     try:
         os.chmod(target, 0o600)
     except OSError as exc:
@@ -110,6 +125,7 @@ def upload_video(path: str, title: str, description: str = "", tags: list[str] |
     token = os.getenv("YOUTUBE_TOKEN_FILE", "token.json")
     if not client_file or not Path(client_file).is_file():
         raise RuntimeError("YOUTUBE_CLIENT_SECRETS dosyası yapılandırılmamış.")
+    _require_persistent_oauth_file(client_file, "Google OAuth client")
     if not Path(token).is_file():
         raise RuntimeError(
             "YouTube OAuth tamamlanmamış: güvenilir yerel ortamda youtube.upload "
