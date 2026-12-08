@@ -43,3 +43,18 @@ $('refresh').addEventListener('click',refresh);
 $('create').addEventListener('click',async()=>{token=$('token').value.trim();if(!token){message('Önce API erişim anahtarını girin.');return}
 try{const result=await api('/api/create',{method:'POST',headers:{'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({topic:$('topic').value,audience:$('audience').value,target_seconds:Number($('seconds').value)})});message('İş kuyruğa alındı: #'+result.job_id);await refresh()}catch(error){message(error.message)}});
 </script></body></html>""")
+
+
+@router.get("/api/queue/stats")
+def queue_stats_endpoint(authorization: str | None = None):
+    """Authenticated aggregate queue telemetry for the cloud control panel."""
+    import hmac
+    from fastapi import HTTPException
+    from app.config import settings
+    from app.queue import queue_stats
+
+    expected = settings.api_token
+    supplied = (authorization or "").removeprefix("Bearer ").strip()
+    if not expected or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="API authentication required")
+    return queue_stats()
