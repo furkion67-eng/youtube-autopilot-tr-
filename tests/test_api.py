@@ -234,3 +234,26 @@ def test_browser_dashboard_is_served_without_exposing_credentials():
     assert "sessionStorage" not in response.text
     assert "/api/create" in response.text
     assert response.headers["content-type"].startswith("text/html")
+
+
+
+def test_readiness_returns_safe_actionable_setup_steps(monkeypatch, tmp_path):
+    from app.main import readiness, settings
+
+    monkeypatch.setattr(settings, "api_token", "")
+    monkeypatch.setattr(settings, "database_path", str(tmp_path / "ephemeral.sqlite3"))
+    monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(tmp_path / "volume"))
+    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "output"))
+    for name in ("MODEL_API_KEY", "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID",
+                 "YOUTUBE_CLIENT_SECRETS", "YOUTUBE_TOKEN_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("shutil.which", lambda name: None)
+
+    result = readiness()
+    services = {step["service"] for step in result["missing_steps"]}
+    assert result["status"] == "needs_configuration"
+    assert {"API authentication", "LLM provider", "ElevenLabs Turkish TTS",
+            "FFmpeg", "Google YouTube OAuth",
+            "Google channel authorization", "Railway persistent storage"} <= services
+    assert all(step["action"] for step in result["missing_steps"])
+    assert "API_KEY=" not in str(result)
