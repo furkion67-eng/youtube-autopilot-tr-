@@ -181,9 +181,15 @@ def _resolve_publish_path(raw_path: str) -> str:
     from pathlib import Path
 
     root = Path(os.getenv("OUTPUT_DIR", "output")).resolve()
-    candidate = Path(raw_path)
+    candidate = Path(raw_path).expanduser()
     if not candidate.is_absolute():
-        candidate = Path.cwd() / candidate
+        # API examples and clients commonly send "output/file.mp4", while
+        # OUTPUT_DIR may itself be /app/data/output on Railway. Resolve such
+        # paths relative to the configured output root, not the process CWD.
+        parts = candidate.parts
+        if parts and parts[0] == root.name:
+            candidate = Path(*parts[1:])
+        candidate = root / candidate
     candidate = candidate.resolve(strict=True)
     try:
         candidate.relative_to(root)
