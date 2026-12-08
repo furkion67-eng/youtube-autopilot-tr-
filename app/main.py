@@ -12,8 +12,17 @@ from app.pipeline_schemas import GenerateRequest, RenderRequest, PublishRequest
 from app.dashboard import router as dashboard_router
 
 
+_worker_thread: threading.Thread | None = None
+
+
+def _worker_is_healthy(enabled: bool, thread: threading.Thread | None) -> bool:
+    """A configured worker is healthy only while its poller thread is alive."""
+    return bool(enabled and thread is not None and thread.is_alive())
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    global _worker_thread
     init_db()
     worker_stop = threading.Event()
     worker_thread = None
@@ -25,12 +34,14 @@ async def lifespan(_: FastAPI):
             target=run_loop, args=(worker_stop,), name="queue-worker", daemon=True
         )
         worker_thread.start()
+        _worker_thread = worker_thread
     try:
         yield
     finally:
         worker_stop.set()
         if worker_thread is not None:
             worker_thread.join(timeout=10)
+        _worker_thread = None
 
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
@@ -99,7 +110,7 @@ def health():
 
     checks = {"database": "ok", "output_storage": "ok", "worker": "ok"}
     worker_enabled = os.getenv("WORKER_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
-    if not worker_enabled:
+    if not _worker_is_healthy(worker_enabled, _worker_thread):
         checks["worker"] = "error"
     volume_mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "")
     try:
