@@ -97,7 +97,10 @@ def health():
     import tempfile
     from pathlib import Path
 
-    checks = {"database": "ok", "output_storage": "ok"}
+    checks = {"database": "ok", "output_storage": "ok", "worker": "ok"}
+    worker_enabled = os.getenv("WORKER_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
+    if not worker_enabled:
+        checks["worker"] = "error"
     volume_mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "")
     try:
         with connect() as db:
