@@ -265,3 +265,20 @@ def test_readiness_returns_safe_actionable_setup_steps(monkeypatch, tmp_path):
             "Google channel authorization", "Railway persistent storage"} <= services
     assert all(step["action"] for step in result["missing_steps"])
     assert "API_KEY=" not in str(result)
+
+
+def test_worker_health_requires_a_live_thread():
+    from app.main import _worker_is_healthy
+
+    class LiveThread:
+        def is_alive(self):
+            return True
+
+    class DeadThread:
+        def is_alive(self):
+            return False
+
+    assert _worker_is_healthy(True, LiveThread()) is True
+    assert _worker_is_healthy(True, DeadThread()) is False
+    assert _worker_is_healthy(False, LiveThread()) is False
+    assert _worker_is_healthy(True, None) is False
