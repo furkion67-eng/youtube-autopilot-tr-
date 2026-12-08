@@ -39,7 +39,7 @@ def test_health_reports_storage_checks(monkeypatch, tmp_path):
     with TestClient(app) as client:
         response = client.get("/health")
     assert response.status_code == 200
-    assert response.json()["checks"] == {"database": "ok", "output_storage": "ok"}
+    assert response.json()["checks"] == {"database": "ok", "output_storage": "ok", "worker": "ok"}
 
 
 def test_health_rejects_writable_but_ephemeral_storage(monkeypatch, tmp_path):
