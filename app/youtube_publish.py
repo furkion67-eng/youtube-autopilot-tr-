@@ -100,9 +100,18 @@ def _require_persistent_oauth_file(path: str | Path, label: str) -> Path:
     return target
 
 
+def _resolve_token_path(token_path: str | Path) -> Path:
+    """Resolve relative OAuth token paths inside Railway persistent storage."""
+    target = Path(token_path).expanduser()
+    mount_path = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+    if not target.is_absolute() and mount_path:
+        target = Path(mount_path) / target
+    return target.resolve()
+
+
 def _secure_token_file(token_path: str | Path) -> Path:
     """Restrict an existing OAuth token to its owner on POSIX deployments."""
-    target = Path(token_path)
+    target = _resolve_token_path(token_path)
     if not target.is_file():
         raise RuntimeError("YouTube OAuth token dosyası bulunamadı.")
     target = _require_persistent_oauth_file(target, "YouTube OAuth token")
@@ -147,7 +156,7 @@ def upload_video(path: str, title: str, description: str = "", tags: list[str] |
     _validate_mp4(video)
 
     client_file = os.getenv("YOUTUBE_CLIENT_SECRETS")
-    token = os.getenv("YOUTUBE_TOKEN_FILE", "token.json")
+    token = _resolve_token_path(os.getenv("YOUTUBE_TOKEN_FILE", "token.json"))
     if not client_file or not Path(client_file).is_file():
         raise RuntimeError("YOUTUBE_CLIENT_SECRETS dosyası yapılandırılmamış.")
     _require_persistent_oauth_file(client_file, "Google OAuth client")
