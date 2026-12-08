@@ -22,6 +22,14 @@ def test_create_and_read_job(monkeypatch):
     assert fetched.json()["topic"] == "Türkçe teknoloji gündemi"
 
 
+def test_health_degrades_when_queue_worker_is_disabled(monkeypatch):
+    monkeypatch.setenv("WORKER_ENABLED", "false")
+    with TestClient(app) as client:
+        response = client.get("/health")
+    assert response.status_code == 503
+    assert response.json()["checks"]["worker"] == "error"
+
+
 def test_health_reports_storage_checks(monkeypatch, tmp_path):
     persistent_output = tmp_path / "persistent-output"
     persistent_output.mkdir()
