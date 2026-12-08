@@ -28,8 +28,8 @@ def _persist_refreshed_credentials(credentials, token_path: str | Path) -> None:
         raise
 
 
-def _validate_mp4(video: Path) -> None:
-    """Require a decodable MP4 container with real video and audio streams."""
+def _validate_mp4(video: Path, expected_dimensions: tuple[int, int] | None = None) -> None:
+    """Require a decodable MP4 with audio/video and optional exact render dimensions."""
     import json
 
     try:
@@ -66,6 +66,10 @@ def _validate_mp4(video: Path) -> None:
         raise ValueError("Yalnızca MP4/MOV kapsayıcısı yüklenebilir.")
     if not video_streams or not dimensions_valid:
         raise ValueError("Yükleme için geçerli görüntü akışı ve çözünürlük gerekli.")
+    if expected_dimensions is not None:
+        expected_width, expected_height = expected_dimensions
+        if not any(int(s.get("width") or 0) == expected_width and int(s.get("height") or 0) == expected_height for s in video_streams):
+            raise ValueError(f"Render çözünürlüğü beklenen {expected_width}x{expected_height} değil.")
     if not audio_streams:
         raise ValueError("Yükleme için ses akışı bulunmalı.")
     if duration <= 0:
