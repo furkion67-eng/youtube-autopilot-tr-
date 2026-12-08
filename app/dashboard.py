@@ -1,5 +1,5 @@
 """Small mobile-first control panel served by the API itself."""
-from fastapi import APIRouter
+from fastapi import APIRouter, Header
 from fastapi.responses import HTMLResponse
 
 router = APIRouter()
@@ -46,7 +46,7 @@ try{const result=await api('/api/create',{method:'POST',headers:{'Idempotency-Ke
 
 
 @router.get("/api/queue/stats")
-def queue_stats_endpoint(authorization: str | None = None):
+def queue_stats_endpoint(authorization: str | None = Header(default=None)):
     """Authenticated aggregate queue telemetry for the cloud control panel."""
     import hmac
     from fastapi import HTTPException
