@@ -126,5 +126,8 @@ def render_video(title: str, narration: str, scenes: list[str], job_id: int, asp
             "-vf", f"scale={width}:{height},format=yuv420p", "-c:v", "libx264", "-preset", "medium",
             "-r", "30", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(output)
         ], check=True, capture_output=True, text=True)
+    # A zero exit code alone does not prove the requested deliverable is valid.
+    from app.youtube_publish import _validate_mp4
+    _validate_mp4(output, expected_dimensions=(width, height))
     subtitles = write_scene_subtitles(scenes, duration, output.with_suffix(".srt"))
     return {"path": str(output), "subtitles_path": str(subtitles), "title": title, "duration_seconds": round(duration, 2), "aspect": aspect, "bytes": output.stat().st_size}
