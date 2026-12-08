@@ -59,6 +59,14 @@ def _validate_mp4(video: Path, expected_dimensions: tuple[int, int] | None = Non
             int(s.get("width") or 0) > 0 and int(s.get("height") or 0) > 0
             for s in video_streams
         )
+        # Reject tiny placeholder clips even when ffprobe can decode them.
+        # Both landscape (16:9) and portrait (9:16) outputs must have at
+        # least 640 pixels on the long edge and 360 on the short edge.
+        resolution_valid = any(
+            max(int(s.get("width") or 0), int(s.get("height") or 0)) >= 640
+            and min(int(s.get("width") or 0), int(s.get("height") or 0)) >= 360
+            for s in video_streams
+        )
     except (TypeError, ValueError, AttributeError) as exc:
         raise ValueError("ffprobe geçerli medya bilgisi döndürmedi.") from exc
 
@@ -66,6 +74,8 @@ def _validate_mp4(video: Path, expected_dimensions: tuple[int, int] | None = Non
         raise ValueError("Yalnızca MP4/MOV kapsayıcısı yüklenebilir.")
     if not video_streams or not dimensions_valid:
         raise ValueError("Yükleme için geçerli görüntü akışı ve çözünürlük gerekli.")
+    if not resolution_valid:
+        raise ValueError("Video çözünürlüğü çok düşük; en az 640x360 (yatay) veya 360x640 (dikey) gerekli.")
     if expected_dimensions is not None:
         expected_width, expected_height = expected_dimensions
         if not any(int(s.get("width") or 0) == expected_width and int(s.get("height") or 0) == expected_height for s in video_streams):
