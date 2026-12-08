@@ -70,3 +70,27 @@ def test_oauth_token_file_must_exist(tmp_path):
 
     with pytest.raises(RuntimeError, match="bulunamadı"):
         _secure_token_file(tmp_path / "missing.json")
+
+def test_oauth_token_must_live_on_railway_volume(tmp_path, monkeypatch):
+    from app.youtube_publish import _secure_token_file
+
+    volume = tmp_path / "volume"
+    volume.mkdir()
+    outside = tmp_path / "token.json"
+    outside.write_text("{}")
+    monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(volume))
+
+    with pytest.raises(PermissionError, match="kalıcı volume"):
+        _secure_token_file(outside)
+
+
+def test_oauth_token_inside_railway_volume_is_accepted(tmp_path, monkeypatch):
+    from app.youtube_publish import _secure_token_file
+
+    volume = tmp_path / "volume"
+    volume.mkdir()
+    token = volume / "token.json"
+    token.write_text("{}")
+    monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(volume))
+
+    assert _secure_token_file(token) == token.resolve()
