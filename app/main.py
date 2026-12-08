@@ -36,6 +36,26 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 app.include_router(dashboard_router)
 
+@app.middleware("http")
+async def security_headers(request, call_next):
+    """Apply browser security policy to the dashboard and API responses."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "connect-src 'self'; object-src 'none'; base-uri 'self'; "
+        "frame-ancestors 'none'; form-action 'self'"
+    )
+    if request.url.path == "/":
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
 
 def _is_persistent_file(path: str | Path, mount_path: str) -> bool:
     """Return true only for an existing file located inside the mounted volume."""
