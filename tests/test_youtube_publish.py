@@ -111,3 +111,13 @@ def test_oauth_accepts_explicit_youtube_upload_scope():
     _require_youtube_upload_scope(SimpleNamespace(
         granted_scopes=["https://www.googleapis.com/auth/youtube.upload"]
     ))
+
+
+def test_relative_oauth_token_path_resolves_inside_railway_volume(tmp_path, monkeypatch):
+    from app.youtube_publish import _resolve_token_path
+
+    volume = tmp_path / "data"
+    volume.mkdir()
+    monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(volume))
+
+    assert _resolve_token_path("token.json") == (volume / "token.json").resolve()
