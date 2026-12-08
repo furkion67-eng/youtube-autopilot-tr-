@@ -62,6 +62,10 @@ def finish_job(
         raise ValueError("max_attempts 1-10 arasında olmalı")
     now = datetime.now(timezone.utc).isoformat()
     with connect() as db:
+        # Serialize ownership validation with lease reclamation. Without this
+        # write lock, another worker could reclaim an expired lease after the
+        # SELECT but before this worker writes its completion result.
+        db.execute("BEGIN IMMEDIATE")
         row = db.execute(
             """SELECT attempts FROM jobs
                WHERE id=? AND status='processing' AND worker_id=?
