@@ -113,6 +113,17 @@ def _secure_token_file(token_path: str | Path) -> Path:
     return target
 
 
+def _require_youtube_upload_scope(credentials) -> None:
+    """Fail closed unless Google confirms the granted upload scope."""
+    required = "https://www.googleapis.com/auth/youtube.upload"
+    granted = set(getattr(credentials, "granted_scopes", None) or [])
+    if required not in granted:
+        raise RuntimeError(
+            "Google OAuth yetkisinde youtube.upload kapsamı doğrulanamadı; "
+            "kanalı bu kapsam açıkça seçilerek yeniden yetkilendirin."
+        )
+
+
 def upload_video(path: str, title: str, description: str = "", tags: list[str] | None = None,
                  privacy: str = "private", approved: bool = False) -> dict:
     if not approved:
@@ -158,6 +169,7 @@ def upload_video(path: str, title: str, description: str = "", tags: list[str] |
     scopes = ["https://www.googleapis.com/auth/youtube.upload"]
     token_path = _secure_token_file(token)
     creds = Credentials.from_authorized_user_file(str(token_path), scopes)
+    _require_youtube_upload_scope(creds)
     if creds and creds.expired and creds.refresh_token:
         creds.refresh(Request())
         _persist_refreshed_credentials(creds, token)
