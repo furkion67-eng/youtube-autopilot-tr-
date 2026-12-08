@@ -297,7 +297,9 @@ def readiness():
     from pathlib import Path
 
     client_file = os.getenv("YOUTUBE_CLIENT_SECRETS", "")
-    token_file = os.getenv("YOUTUBE_TOKEN_FILE", "token.json")
+    token_file = Path(os.getenv("YOUTUBE_TOKEN_FILE", "token.json")).expanduser()
+    if not token_file.is_absolute() and os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip():
+        token_file = Path(os.environ["RAILWAY_VOLUME_MOUNT_PATH"]) / token_file
     output_dir = Path(os.getenv("OUTPUT_DIR", "output")).resolve()
     database_file = Path(settings.database_path).resolve()
     volume_mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "")
@@ -315,7 +317,7 @@ def readiness():
         "turkish_tts": bool(os.getenv("ELEVENLABS_API_KEY") and os.getenv("ELEVENLABS_VOICE_ID")),
         "ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
         "youtube_oauth_client_file": bool(client_file and Path(client_file).is_file()),
-        "youtube_oauth_token_file": Path(token_file).is_file(),
+        "youtube_oauth_token_file": token_file.is_file(),
         "public_publish_opt_in": os.getenv("ALLOW_PUBLIC_PUBLISH", "").lower() == "true",
     }
     required = (
