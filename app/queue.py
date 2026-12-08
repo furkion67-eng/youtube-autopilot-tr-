@@ -19,8 +19,6 @@ def claim_next_job(worker_id: str, lease_seconds: int = 300, max_attempts: int =
     lease_until = (now + timedelta(seconds=lease_seconds)).isoformat()
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        # A worker may die during its final allowed attempt. Once that lease
-        # expires, close the job instead of reclaiming it forever.
         db.execute(
             """UPDATE jobs SET status='failed', worker_id=NULL, lease_until=NULL,
                error='Maksimum deneme sayısı aşıldı.', updated_at=CURRENT_TIMESTAMP
@@ -62,9 +60,6 @@ def finish_job(
         raise ValueError("max_attempts 1-10 arasında olmalı")
     now = datetime.now(timezone.utc).isoformat()
     with connect() as db:
-        # Serialize ownership validation with lease reclamation. Without this
-        # write lock, another worker could reclaim an expired lease after the
-        # SELECT but before this worker writes its completion result.
         db.execute("BEGIN IMMEDIATE")
         row = db.execute(
             """SELECT attempts FROM jobs
@@ -75,8 +70,7 @@ def finish_job(
         if row is None:
             return False
         if success:
-            status = "completed"
-            safe_error = None
+            status, safe_error = "completed", None
             result_json = json.dumps(result, ensure_ascii=False) if result is not None else None
         else:
             status = "queued" if row["attempts"] < max_attempts else "failed"
@@ -89,3 +83,21 @@ def finish_job(
             (status, safe_error, result_json, job_id, worker_id),
         )
         return cursor.rowcount == 1
+
+
+def queue_stats() -> dict:
+    """Return aggregate queue telemetry without exposing job payloads or errors."""
+    with connect() as db:
+        rows = db.execute(
+            "SELECT status, COUNT(*) AS total FROM jobs GROUP BY status"
+        ).fetchall()
+        oldest = db.execute(
+            """SELECT CAST((julianday('now') - julianday(MIN(created_at))) * 86400 AS INTEGER)
+               AS age_seconds FROM jobs WHERE status='queued'"""
+        ).fetchone()
+    counts = {"queued": 0, "processing": 0, "completed": 0, "failed": 0}
+    for row in rows:
+        if row["status"] in counts:
+            counts[row["status"]] = row["total"]
+    return {"counts": counts, "total": sum(counts.values()),
+            "oldest_queued_seconds": max(0, oldest["age_seconds"] or 0) if counts["queued"] else None}
