@@ -15,13 +15,21 @@ logger = logging.getLogger("youtube_autopilot.worker")
 
 def poll_interval(raw: str | None = None) -> int:
     """Bound idle polling to avoid tight loops or excessively slow recovery."""
-    return max(1, min(int(raw if raw is not None else os.getenv("WORKER_POLL_SECONDS", "5")), 60))
+    value = raw if raw is not None else os.getenv("WORKER_POLL_SECONDS", "5")
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        # A malformed Railway variable must not kill the worker at startup.
+        seconds = 5
+    return max(1, min(seconds, 60))
 
 
 def run_loop(stop_event: threading.Event, process: Callable = process_one,
              idle_seconds: int | None = None) -> None:
     """Poll until shutdown; Event.wait makes idle and failure waits interruptible."""
-    delay = idle_seconds if idle_seconds is not None else poll_interval()
+    # Apply the same bounds to explicit overrides used by tests and operators;
+    # negative values otherwise create a hot loop and huge values delay recovery.
+    delay = poll_interval(str(idle_seconds)) if idle_seconds is not None else poll_interval()
     while not stop_event.is_set():
         try:
             result = process(os.getenv("WORKER_ID", "railway-api-worker"))
