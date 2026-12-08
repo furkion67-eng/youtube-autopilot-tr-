@@ -276,12 +276,58 @@ def readiness():
         "youtube_oauth_token_file": Path(token_file).is_file(),
         "public_publish_opt_in": os.getenv("ALLOW_PUBLIC_PUBLISH", "").lower() == "true",
     }
+    required = (
+        "database_storage_persistent", "output_storage_persistent",
+        "api_authentication", "model_provider", "turkish_tts", "ffmpeg",
+        "youtube_oauth_client_file", "youtube_oauth_client_file_persistent",
+        "youtube_oauth_token_file", "youtube_oauth_token_persistent",
+    )
+    missing_steps = []
+    if not checks["api_authentication"]:
+        missing_steps.append({
+            "service": "API authentication",
+            "action": "Railway service Variables bölümünde güçlü bir API_TOKEN tanımlayın.",
+        })
+    if not checks["model_provider"]:
+        missing_steps.append({
+            "service": "LLM provider",
+            "action": "Sağlayıcı panelinden bir API anahtarı oluşturup Railway Variables bölümüne MODEL_API_KEY olarak ekleyin; MODEL_BASE_URL ve MODEL_NAME değerlerini sağlayıcıya göre ayarlayın.",
+        })
+    if not checks["turkish_tts"]:
+        missing_steps.append({
+            "service": "ElevenLabs Turkish TTS",
+            "action": "ElevenLabs hesabından API anahtarı ve kullanma izniniz olan Türkçe voice ID alın; Railway Variables bölümüne ELEVENLABS_API_KEY ve ELEVENLABS_VOICE_ID olarak ekleyin.",
+        })
+    if not checks["ffmpeg"]:
+        missing_steps.append({
+            "service": "FFmpeg",
+            "action": "Container imajında ffmpeg ve ffprobe kurulu olmalı; yeni deployment sonrasında readiness kontrolünü tekrarlayın.",
+        })
+    if not checks["youtube_oauth_client_file"]:
+        missing_steps.append({
+            "service": "Google YouTube OAuth",
+            "action": "Google Cloud Console'da YouTube Data API v3'ü etkinleştirip OAuth 2.0 istemci dosyasını güvenli biçimde /app/data içine yerleştirin ve YOUTUBE_CLIENT_SECRETS yolunu ayarlayın.",
+        })
+    elif not checks["youtube_oauth_client_file_persistent"]:
+        missing_steps.append({
+            "service": "Google YouTube OAuth client storage",
+            "action": "OAuth istemci dosyasını Railway'in /app/data kalıcı volume alanına taşıyın; yalnızca dosya yolunu YOUTUBE_CLIENT_SECRETS değişkeninde tutun.",
+        })
+    if not checks["youtube_oauth_token_file"] or not checks["youtube_oauth_token_persistent"]:
+        missing_steps.append({
+            "service": "Google channel authorization",
+            "action": "Uygulamanın Google OAuth yetkilendirme akışını tamamlayıp kanal token dosyasını /app/data kalıcı volume alanına kaydedin; token içeriğini paylaşmayın.",
+        })
+    if not checks["database_storage_persistent"] or not checks["output_storage_persistent"]:
+        missing_steps.append({
+            "service": "Railway persistent storage",
+            "action": "DATABASE_PATH ve OUTPUT_DIR değerlerini /app/data altına yönlendirin ve Railway volume mount'unun /app/data olduğunu doğrulayın.",
+        })
+
     return {
-        "status": "ready" if all(checks[name] for name in (
-            "database_storage_persistent", "output_storage_persistent", "api_authentication", "model_provider", "turkish_tts", "ffmpeg", "youtube_oauth_client_file", "youtube_oauth_client_file_persistent",
-            "youtube_oauth_token_file", "youtube_oauth_token_persistent"
-        )) else "needs_configuration",
+        "status": "ready" if all(checks[name] for name in required) else "needs_configuration",
         "checks": checks,
+        "missing_steps": missing_steps,
         "publishing_default": "approval_required",
-        "note": "Yalnızca yapılandırma varlığı raporlanır; hiçbir gizli değer veya OAuth token içeriği döndürülmez.",
+        "note": "Yalnızca yapılandırma varlığı raporlanır; hiçbir gizli değer veya OAuth token içeriği döndürülmez. Dosyanın bulunması OAuth geçerliliğini veya kanal erişimini kanıtlamaz.",
     }
