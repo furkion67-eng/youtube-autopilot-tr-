@@ -94,3 +94,20 @@ def test_oauth_token_inside_railway_volume_is_accepted(tmp_path, monkeypatch):
     monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(volume))
 
     assert _secure_token_file(token) == token.resolve()
+
+
+def test_oauth_requires_explicit_youtube_upload_scope():
+    from types import SimpleNamespace
+    from app.youtube_publish import _require_youtube_upload_scope
+
+    with pytest.raises(RuntimeError, match="youtube.upload"):
+        _require_youtube_upload_scope(SimpleNamespace(granted_scopes=["openid"]))
+
+
+def test_oauth_accepts_explicit_youtube_upload_scope():
+    from types import SimpleNamespace
+    from app.youtube_publish import _require_youtube_upload_scope
+
+    _require_youtube_upload_scope(SimpleNamespace(
+        granted_scopes=["https://www.googleapis.com/auth/youtube.upload"]
+    ))
