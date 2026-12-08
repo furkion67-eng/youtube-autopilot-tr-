@@ -173,6 +173,24 @@ def render(payload: "RenderRequest", authorization: str | None = Header(default=
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+def _resolve_publish_path(raw_path: str) -> str:
+    """Restrict uploads to generated artifacts inside OUTPUT_DIR, including symlink resolution."""
+    from pathlib import Path
+
+    root = Path(os.getenv("OUTPUT_DIR", "output")).resolve()
+    candidate = Path(raw_path)
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
+    candidate = candidate.resolve(strict=True)
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("Yalnızca OUTPUT_DIR içindeki üretilmiş videolar yayınlanabilir") from exc
+    if not candidate.is_file() or candidate.suffix.lower() != ".mp4":
+        raise ValueError("Yayın dosyası mevcut bir MP4 olmalı")
+    return str(candidate)
+
+
 @app.post("/api/publish")
 def publish(payload: "PublishRequest", authorization: str | None = Header(default=None)):
     """Publishing is privileged: client-supplied approved=true is not authentication."""
@@ -185,7 +203,8 @@ def publish(payload: "PublishRequest", authorization: str | None = Header(defaul
     if not expected or not hmac.compare_digest(supplied, expected):
         raise HTTPException(status_code=401, detail="Publishing authentication required")
     try:
-        result = upload_video(payload.path, payload.title, payload.description, payload.tags, payload.privacy, payload.approved)
+        safe_path = _resolve_publish_path(payload.path)
+        result = upload_video(safe_path, payload.title, payload.description, payload.tags, payload.privacy, payload.approved)
         return {"status": "uploaded", **result}
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
