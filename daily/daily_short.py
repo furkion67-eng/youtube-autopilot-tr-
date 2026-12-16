@@ -31,6 +31,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 W, H = 1080, 1920
 VOICE = os.getenv("TTS_VOICE", "tr-TR-AhmetNeural")
+UA = "merak-kutusu-shorts/1.0 (+https://github.com/furkion67-eng/youtube-autopilot-tr-)"
 MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 CATEGORIES = [
     "Osmanlı tarihi", "antik uygarlıklar", "uzay ve gökbilim", "insan vücudu",
@@ -49,7 +50,7 @@ def log(msg: str) -> None:
 # ---------------------------------------------------------------- script ----
 def _post_json(url: str, payload: dict, headers: dict, timeout: int = 120) -> dict:
     req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
-                                 headers={"Content-Type": "application/json", **headers})
+                                 headers={"Content-Type": "application/json", "User-Agent": UA, **headers})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode())
