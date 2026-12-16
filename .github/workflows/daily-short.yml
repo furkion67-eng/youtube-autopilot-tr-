@@ -44,7 +44,8 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
-          pip install --quiet "edge-tts==7.0.2" "Pillow>=10.4,<12"
+          pip install --quiet --upgrade edge-tts gTTS "Pillow>=10.4,<12"
+          pip show edge-tts | grep -i ^version
 
       - name: Restore topic history
         uses: actions/cache/restore@v4

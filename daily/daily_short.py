@@ -110,12 +110,27 @@ async def _tts(text: str, out: Path) -> None:
     await edge_tts.Communicate(text, VOICE, rate="+6%").save(str(out))
 
 
+def _gtts(text: str, out: Path) -> None:
+    from gtts import gTTS
+    gTTS(text=text, lang="tr").save(str(out))
+
+
 def narrate(scenes: list[str], workdir: Path) -> list[tuple[Path, float]]:
+    """Edge neural voice first; Google TTS as a fallback so a day is never lost."""
     parts = []
+    engine = "edge"
     for i, text in enumerate(scenes):
         mp3 = workdir / f"voice_{i}.mp3"
-        asyncio.run(_tts(text, mp3))
+        if engine == "edge":
+            try:
+                asyncio.run(_tts(text, mp3))
+            except Exception as e:  # noqa: BLE001
+                log(f"edge-tts failed ({type(e).__name__}); switching to Google TTS")
+                engine = "gtts"
+        if engine == "gtts":
+            _gtts(text, mp3)
         parts.append((mp3, probe_duration(mp3)))
+    log(f"narration engine: {engine}")
     return parts
 
 
