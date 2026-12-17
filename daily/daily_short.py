@@ -146,7 +146,7 @@ def write_script(history: list[str]) -> dict:
 
 
 # ---------------------------------------------------------------- images ----
-def fetch_image(prompt: str, seed: int, out: Path, tries: int = 3) -> bool:
+def fetch_image(prompt: str, seed: int, out: Path, tries: int = 5) -> bool:
     """Pollinations anonymous tier: max 768x768 area, one request per ~45 s."""
     url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt, safe="") +
            f"?width=576&height=1024&seed={seed}")
@@ -160,7 +160,7 @@ def fetch_image(prompt: str, seed: int, out: Path, tries: int = 3) -> bool:
                 im.verify()
             return True
         except urllib.error.HTTPError as e:
-            wait = int(e.headers.get("Retry-After") or 50) if e.code in (402, 429) else 20
+            wait = int(e.headers.get("Retry-After") or 50) if e.code in (402, 429) else 50
             log(f"image HTTP {e.code}; waiting {wait}s")
             time.sleep(min(wait, 120))
         except Exception as e:  # noqa: BLE001
@@ -180,7 +180,8 @@ def make_images(script: dict, workdir: Path) -> list[Path | None]:
         p = workdir / f"img_{i}.jpg"
         ok = fetch_image(prompt, seed, p)
         log(f"image {i + 1}/{len(script['scenes'])}: {'ok' if ok else 'FAILED, colour card'}")
-        paths.append(p if ok else None)
+        # a failed picture reuses the previous one instead of an empty card
+        paths.append(p if ok else (paths[-1] if paths else None))
     return paths
 
 
