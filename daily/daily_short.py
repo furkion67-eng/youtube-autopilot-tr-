@@ -175,17 +175,81 @@ def fetch_image(prompt: str, seed: int, out: Path, tries: int = 5) -> bool:
     return False
 
 
+def fetch_image_cf(prompt: str, seed: int, out: Path, ref: Path | None) -> bool:
+    """Cloudflare Workers AI FLUX.2 [klein] 4B: 768x1344, optional reference image
+    (keeps characters consistent between scenes). Free daily allocation."""
+    acct, token = os.getenv("CF_ACCOUNT_ID"), os.getenv("CF_API_TOKEN")
+    if not (acct and token):
+        return False
+    import base64, uuid
+    boundary = uuid.uuid4().hex
+    fields = {"prompt": prompt, "width": "768", "height": "1344", "seed": str(seed)}
+    body = b""
+    for k, v in fields.items():
+        body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").encode()
+    if ref is not None and ref.exists():
+        small = out.with_name("ref_small.jpg")
+        with Image.open(ref) as im:
+            im = im.convert("RGB")
+            im.thumbnail((288, 504))
+            im.save(small, quality=90)
+        body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"input_image_0\"; "
+                 f"filename=\"ref.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").encode()
+        body += small.read_bytes() + b"\r\n"
+    body += f"--{boundary}--\r\n".encode()
+    url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/@cf/black-forest-labs/flux-2-klein-4b"
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, data=body, method="POST", headers={
+                "Authorization": f"Bearer {token}", "User-Agent": UA,
+                "Content-Type": f"multipart/form-data; boundary={boundary}"})
+            with urllib.request.urlopen(req, timeout=180) as r:
+                data = r.read()
+                ctype = r.headers.get("Content-Type", "")
+            if "json" in ctype or data[:1] == b"{":
+                js = json.loads(data.decode())
+                res = js.get("result", js)
+                b64 = res.get("image") if isinstance(res, dict) else None
+                if not b64:
+                    raise RuntimeError(f"no image in response: {str(js)[:160]}")
+                data = base64.b64decode(b64)
+            out.write_bytes(data)
+            with Image.open(out) as im:
+                im.verify()
+            return True
+        except urllib.error.HTTPError as e:
+            log(f"cloudflare image HTTP {e.code}: {e.read().decode()[:160]}")
+            if e.code in (400, 401, 403):
+                ref = None  # retry once without the reference image, then give up
+                if attempt:
+                    return False
+            time.sleep(8)
+        except Exception as e:  # noqa: BLE001
+            log(f"cloudflare image attempt {attempt + 1} failed: {str(e)[:120]}")
+            time.sleep(8)
+    return False
+
+
 def make_images(script: dict, workdir: Path) -> list[Path | None]:
     seed = random.randint(1, 10_000_000)  # same seed for all scenes keeps the look steady
     chars = script.get("characters", "")
     paths: list[Path | None] = []
+    use_cf = bool(os.getenv("CF_ACCOUNT_ID") and os.getenv("CF_API_TOKEN"))
+    log("image engine: " + ("cloudflare flux-2-klein-4b" if use_cf else "pollinations (free tier)"))
+    ref = None
     for i, scene in enumerate(script["scenes"]):
-        if i:
-            time.sleep(47)  # respect the anonymous rate limit
         prompt = f"{ART_STYLE}. Scene: {scene['image']}. Recurring characters: {chars}"[:900]
         p = workdir / f"img_{i}.jpg"
-        ok = fetch_image(prompt, seed, p)
-        log(f"image {i + 1}/{len(script['scenes'])}: {'ok' if ok else 'FAILED, colour card'}")
+        ok = False
+        if use_cf:
+            ok = fetch_image_cf(prompt, seed, p, ref)
+            if ok and ref is None and chars:
+                ref = p  # first good picture becomes the character reference
+        if not ok:
+            if i:
+                time.sleep(47)  # respect the anonymous Pollinations rate limit
+            ok = fetch_image(prompt, seed, p)
+        log(f"image {i + 1}/{len(script['scenes'])}: {'ok' if ok else 'FAILED, reusing previous'}")
         # a failed picture reuses the previous one instead of an empty card
         paths.append(p if ok else (paths[-1] if paths else None))
     return paths
@@ -292,10 +356,107 @@ def split_by_scene(texts: list[str], words: list, total: float):
     return timings
 
 
+GEMINI_TTS_MODELS = [m for m in os.getenv(
+    "GEMINI_TTS_MODELS", "gemini-3.8-flash-tts,gemini-3.8-flash-lite-tts,gemini-3.1-flash-tts-preview"
+).split(",") if m]
+GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Charon")
+GEMINI_STYLE = os.getenv("GEMINI_STYLE", "sıcak, samimi ve merak uyandıran bir belgesel anlatıcısı; "
+                         "doğal Türkçe tonlama, acele etmeden, cümle aralarında kısa duraklamalar")
+
+
+def _gemini_tts(text: str, out_wav: Path) -> str:
+    """Return the model name that worked. Tries the documented speech_metadata
+    style field first, then an inline style instruction."""
+    import base64
+    key = os.environ["GEMINI_API_KEY"]
+    last = None
+    for model in GEMINI_TTS_MODELS:
+        for variant in ("meta", "inline"):
+            part = ({"text": text, "speech_metadata": {"style": GEMINI_STYLE}} if variant == "meta"
+                    else {"text": f"Şu metni {GEMINI_STYLE} gibi oku:\n\n{text}"})
+            body = {"contents": [{"role": "user", "parts": [part]}],
+                    "generationConfig": {"responseModalities": ["AUDIO"],
+                                         "speechConfig": {"voiceConfig": {"voice": GEMINI_VOICE}}}}
+            if variant == "inline":
+                body["generationConfig"]["speechConfig"] = {
+                    "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": GEMINI_VOICE}}}
+            try:
+                data = _post_json(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                                  body, {"x-goog-api-key": key}, timeout=240)
+                b64 = data["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
+                raw = base64.b64decode(b64)
+                if raw[:4] == b"RIFF":
+                    out_wav.write_bytes(raw)
+                else:  # headerless 24 kHz 16-bit mono PCM
+                    pcm = out_wav.with_suffix(".pcm")
+                    pcm.write_bytes(raw)
+                    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "s16le", "-ar", "24000", "-ac", "1",
+                                    "-i", str(pcm), str(out_wav)], check=True)
+                if probe_duration(out_wav) < 5:
+                    raise RuntimeError("audio too short")
+                return f"{model}/{variant}"
+            except Exception as e:  # noqa: BLE001
+                last = f"{model}/{variant}: {str(e)[:160]}"
+                log(f"gemini tts attempt failed ({last})")
+    raise RuntimeError(f"Gemini TTS unavailable: {last}")
+
+
+def silence_points(audio: Path) -> list[float]:
+    r = subprocess.run(["ffmpeg", "-v", "info", "-i", str(audio), "-af", "silencedetect=noise=-38dB:d=0.18",
+                        "-f", "null", "-"], capture_output=True, text=True)
+    pts, start = [], None
+    for line in r.stderr.splitlines():
+        if "silence_start:" in line:
+            start = float(line.split("silence_start:")[1].split()[0])
+        elif "silence_end:" in line and start is not None:
+            end = float(line.split("silence_end:")[1].split()[0])
+            pts.append((start + end) / 2)
+            start = None
+    return pts
+
+
+def align_by_silence(texts: list[str], total: float, audio: Path):
+    """No word timings from Gemini: put each scene cut on the pause nearest
+    to where it should fall by text length, then spread words inside a scene."""
+    lens = [len(t) for t in texts]
+    cum, acc = [], 0
+    for L in lens[:-1]:
+        acc += L
+        cum.append(total * acc / sum(lens))
+    pts = silence_points(audio)
+    starts, last = [0.0], 0.0
+    for exp in cum:
+        cands = [p for p in pts if p > last + 0.8 and abs(p - exp) < 3.0]
+        cut = min(cands, key=lambda p: abs(p - exp)) if cands else exp
+        starts.append(cut)
+        last = cut
+    timings = []
+    for i, t in enumerate(texts):
+        st = starts[i]
+        en = starts[i + 1] if i + 1 < len(texts) else total
+        dur = max(en - st, 0.6)
+        lead = 0.15 if i else 0.05
+        words = [(o + lead, d, w) for (o, d, w) in estimate_words(t, max(dur - lead - 0.2, 0.4))]
+        timings.append((st, dur, words))
+    return timings
+
+
 def narrate(scenes: list[dict], workdir: Path):
     """Speak the whole story in ONE pass so intonation flows across scenes.
+    Order: Gemini (most natural) -> Microsoft Edge neural -> Google Translate TTS.
     Returns (audio file, [(start, duration, words relative to start)] per scene)."""
     texts = [s["text"] for s in scenes]
+    if os.getenv("GEMINI_API_KEY"):
+        wav = workdir / "voice.wav"
+        try:
+            used = _gemini_tts("\n\n".join(texts), wav)
+            total = probe_duration(wav)
+            log(f"narration engine: gemini ({used}, voice {GEMINI_VOICE}), {total:.1f}s")
+            return wav, align_by_silence(texts, total, wav)
+        except Exception as e:  # noqa: BLE001
+            log(f"gemini narration failed ({str(e)[:200]}); falling back to edge-tts")
+    else:
+        log("GEMINI_API_KEY not set; using edge-tts")
     full = workdir / "voice.mp3"
     try:
         words = asyncio.run(_edge("\n\n".join(texts), full))

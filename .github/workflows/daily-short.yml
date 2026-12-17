@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  actions: write  # lets the job keep its own schedule enabled (see last step)
 
 concurrency:
   group: daily-short
@@ -60,17 +61,19 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           UPLOAD: ${{ github.event_name != 'workflow_dispatch' || inputs.upload }}
         run: |
           set -euo pipefail
           for v in GROQ_API_KEY YT_CLIENT_ID YT_CLIENT_SECRET YT_REFRESH_TOKEN; do
             if [ -z "${!v}" ]; then echo "::error::Missing secret $v"; exit 1; fi
           done
-          if [ "$UPLOAD" = "true" ]; then
-            python daily/daily_short.py --out out --privacy private
-          else
-            python daily/daily_short.py --out out --no-upload
-          fi
+          args="--out out --privacy private"
+          [ "$UPLOAD" = "true" ] || args="--out out --no-upload"
+          # one automatic retry so a passing hiccup does not cost a day
+          python daily/daily_short.py $args || { echo "::warning::first attempt failed, retrying in 90s"; sleep 90; rm -rf out; python daily/daily_short.py $args; }
 
       - name: Save topic history
         if: success()
@@ -90,3 +93,11 @@ jobs:
             out/video_id.txt
           if-no-files-found: warn
           retention-days: 14
+
+      # GitHub pauses scheduled workflows after 60 days without repository
+      # activity. Re-enabling it from inside the run keeps the daily schedule alive.
+      - name: Keep the daily schedule enabled
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/daily-short.yml/enable" || true
