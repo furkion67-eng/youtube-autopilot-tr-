@@ -39,11 +39,9 @@ FPS = 30
 VOICE = os.getenv("TTS_VOICE", "tr-TR-AhmetNeural")
 UA = "merak-kutusu-shorts/2.0 (+https://github.com/furkion67-eng/youtube-autopilot-tr-)"
 MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-ART_STYLE = ("high quality 2D animated film still, modern cartoon style, clean bold outlines, "
-             "soft cel shading, vibrant warm colors, expressive faces with large eyes, consistent character design, "
-             "rich detailed painted background, cinematic lighting and depth, centered subject, "
-             "vertical 9:16 composition, sharp focus, masterpiece, "
-             "no text, no letters, no captions, no watermark, no blur, no extra limbs")
+ART_STYLE = ("flat 2D cartoon illustration, animated TV series style, thick clean black outlines, "
+             "simple cel shading, bright saturated colors, friendly expressive faces, "
+             "simple clean background, single clear subject, NOT photorealistic, not 3D, not a photo")
 CATEGORIES = [
     "Osmanlı tarihi", "antik uygarlıklar", "uzay ve gökbilim", "insan vücudu",
     "hayvanlar dünyası", "okyanuslar", "icatlar ve mucitler", "dünya tarihi",
@@ -87,8 +85,10 @@ SYSTEM_PROMPT = textwrap.dedent("""
       konu alan hikâyeler seçme.
 
     Anlatım:
-    - 1. sahne güçlü bir kanca: izleyiciyi ilk 2 saniyede yakalayan bir soru ya da şaşırtıcı an.
+    - 1. sahne güçlü bir kanca: en fazla 10 kelime, izleyiciyi ilk 2 saniyede yakalayan
+      şaşırtıcı bir iddia ya da soru. Arka plan bilgisiyle ya da tarihle başlama.
       "Merhaba", kanal tanıtımı veya "abone ol" ile başlama.
+    - Cevabı/sürprizi en sona sakla; ortada merakı canlı tut.
     - Sonra olayı sırayla anlat: kim, nerede, ne oldu, gerilim, sürpriz son.
     - Son sahne kısa bir ders ya da izleyiciye soru ile bitsin.
     - Sesli okunacağını unutma: bir arkadaşına heyecanla anlatır gibi yaz. Kısa ve uzun
@@ -97,13 +97,18 @@ SYSTEM_PROMPT = textwrap.dedent("""
     - Konuşma dilinde, akıcı Türkçe. Toplam 110-150 kelime, 6-8 sahne,
       her sahne 1-2 kısa cümle.
 
-    Her sahne için İngilizce bir görsel tarifi yaz: sahnede ne görünecek
-    (karakterler, kıyafet, mekân, dönem, ışık). Karakterleri her sahnede aynı
-    kelimelerle tarif et ki çizimler birbirine benzesin. Görselde yazı olmasın.
+    Her sahne için İngilizce bir görsel tarifi yaz. Görsel, o cümlede anlatılan
+    ŞEYİ göstersin: kara delik anlatılıyorsa kara delik, gemi anlatılıyorsa gemi.
+    İnsan sadece cümle bir kişiyle ilgiliyse olsun. Döneme uygun kıyafet ve mekân
+    yaz (antik Babil, Osmanlı, 1900'ler gibi). Tek ve net bir ana konu, sade arka plan.
+    Karakterleri her sahnede aynı kelimelerle tarif et. Görselde yazı olmasın.
+    Ayrıca "hook" alanına ekranda ilk 3 saniye büyük yazılacak 2-4 kelimelik
+    çarpıcı bir başlık yaz (örnek: "38 DAKİKALIK SAVAŞ").
 
     Sadece JSON döndür:
     {"topic": "kısa konu adı",
-     "title": "en fazla 70 karakter, merak uyandıran başlık",
+     "title": "en fazla 60 karakter; cevabı vermeyen, merak boşluğu bırakan başlık",
+     "hook": "2-4 kelime, büyük harf",
      "characters": "ana karakterlerin İngilizce, sabit görünüm tarifi",
      "scenes": [{"text": "Türkçe anlatım", "speaker": "konuşan kişi adı ya da boş",
                  "image": "English scene description"}],
@@ -148,8 +153,9 @@ def write_script(history: list[str]) -> dict:
 # ---------------------------------------------------------------- images ----
 def fetch_image(prompt: str, seed: int, out: Path, tries: int = 5) -> bool:
     """Pollinations anonymous tier: max 768x768 area, one request per ~45 s."""
+    neg = "photo, photorealistic, realistic skin, 3d render, deformed face, extra fingers, text, watermark"
     url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt, safe="") +
-           f"?width=576&height=1024&seed={seed}")
+           f"?width=576&height=1024&seed={seed}&negative_prompt=" + urllib.parse.quote(neg, safe=""))
     for attempt in range(tries):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA})
@@ -176,7 +182,7 @@ def make_images(script: dict, workdir: Path) -> list[Path | None]:
     for i, scene in enumerate(script["scenes"]):
         if i:
             time.sleep(47)  # respect the anonymous rate limit
-        prompt = f"{scene['image']}. Characters: {chars}. Style: {ART_STYLE}"[:900]
+        prompt = f"{ART_STYLE}. Scene: {scene['image']}. Recurring characters: {chars}"[:900]
         p = workdir / f"img_{i}.jpg"
         ok = fetch_image(prompt, seed, p)
         log(f"image {i + 1}/{len(script['scenes'])}: {'ok' if ok else 'FAILED, colour card'}")
@@ -325,6 +331,30 @@ def _esc(s: str) -> str:
     return s.replace("\\", "").replace("{", "(").replace("}", ")")
 
 
+CAP_SIZE = 74
+CAP_MAX_W = 700  # px; keeps captions clear of the Shorts buttons on the right
+
+
+def caption_chunks(words: list) -> list[list]:
+    """Group words into on-screen chunks (at most two lines inside the safe
+    area) that never run across a sentence or clause boundary."""
+    font = _font(int(CAP_SIZE * 1.12))
+    measure = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+    chunks, cur = [], []
+    for w in words:
+        trial = " ".join(x[2] for x in cur + [w])
+        if cur and (len(cur) >= 4 or measure.textlength(trial, font=font) > 1.7 * CAP_MAX_W):
+            chunks.append(cur)
+            cur = []
+        cur.append(w)
+        if w[2][-1:] in ".,!?;:…":
+            chunks.append(cur)
+            cur = []
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
 def build_ass(script: dict, parts, offsets: list[float], episode: int, total: float) -> str:
     head = textwrap.dedent(f"""
         [Script Info]
@@ -335,25 +365,29 @@ def build_ass(script: dict, parts, offsets: list[float], episode: int, total: fl
 
         [V4+ Styles]
         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-        Style: Cap,DejaVu Sans,82,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,0,0,1,7,3,2,70,70,560,1
-        Style: Brand,DejaVu Sans,46,&H0000C4FF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,2,0,1,4,0,8,40,40,70,1
-        Style: Ep,DejaVu Sans,34,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,1,0,1,3,0,8,40,40,130,1
-        Style: Who,DejaVu Sans,44,&H00FFFFFF,&H00FFFFFF,&H00000000,&HC8202020,1,0,0,0,100,100,0,0,3,10,0,2,70,70,700,1
+        Style: Cap,DejaVu Sans,{CAP_SIZE},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,0,0,1,7,3,2,80,240,640,1
+        Style: Hook,DejaVu Sans,86,&H00101010,&H00FFFFFF,&H0000D7FF,&H0000D7FF,1,0,0,0,100,100,1,0,3,18,0,8,60,60,420,1
+        Style: Brand,DejaVu Sans,46,&H0000C4FF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,2,0,1,4,0,8,40,40,150,1
+        Style: Ep,DejaVu Sans,32,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,1,0,1,3,0,8,40,40,210,1
+        Style: Who,DejaVu Sans,42,&H00FFFFFF,&H00FFFFFF,&H00000000,&HC8202020,1,0,0,0,100,100,0,0,3,10,0,2,80,240,760,1
 
         [Events]
         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     """).strip()
     ev = [f"Dialogue: 1,{_ass_time(0)},{_ass_time(total)},Brand,,0,0,0,,MERAK KUTUSU",
           f"Dialogue: 1,{_ass_time(0)},{_ass_time(total)},Ep,,0,0,0,,"
-          f"{_esc(tr_upper(script.get('topic', '')))[:38]}  •  #{episode}"]
+          f"{_esc(tr_upper(script.get('topic', '')))[:34]}  •  #{episode}"]
+    hook = tr_upper(str(script.get("hook") or "")).strip()
+    if hook:
+        ev.append(f"Dialogue: 3,{_ass_time(0.05)},{_ass_time(2.9)},Hook,,0,0,0,,"
+                  r"{\fad(120,200)}" + _esc(hook[:40]))
     for scene, (_, dur, words), off in zip(script["scenes"], parts, offsets):
         if scene.get("speaker"):
             ev.append(f"Dialogue: 2,{_ass_time(off)},{_ass_time(off + dur)},Who,,0,0,0,,"
                       f"{_esc(scene['speaker'])}")
-        # chunks of up to 3 words; the word being spoken turns yellow and grows
-        chunks = [words[i:i + 3] for i in range(0, len(words), 3)]
+        chunks = caption_chunks(words)
         for ci, chunk in enumerate(chunks):
-            c_end = (chunks[ci + 1][0][0] if ci + 1 < len(chunks) else dur)
+            c_end = chunks[ci + 1][0][0] if ci + 1 < len(chunks) else dur
             for wi, (ws, wd, _) in enumerate(chunk):
                 start = off + ws
                 end = off + (chunk[wi + 1][0] if wi + 1 < len(chunk) else c_end)
@@ -363,7 +397,7 @@ def build_ass(script: dict, parts, offsets: list[float], episode: int, total: fl
                 for wj, (_, _, w) in enumerate(chunk):
                     w = _esc(w)
                     if wj == wi:
-                        txt.append(r"{\c&H0000D7FF&\fscx112\fscy112}" + w + r"{\c&H00FFFFFF&\fscx100\fscy100}")
+                        txt.append(r"{\c&H0000D7FF&\fscx110\fscy110}" + w + r"{\c&H00FFFFFF&\fscx100\fscy100}")
                     else:
                         txt.append(w)
                 ev.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Cap,,0,0,0,,"
@@ -372,29 +406,42 @@ def build_ass(script: dict, parts, offsets: list[float], episode: int, total: fl
 
 
 # ---------------------------------------------------------------- render ----
+SHOT_MAX = 3.2  # seconds; a new framing at least this often keeps the eye busy
+
+
+def _shot_filter(kind: int, frames: int) -> str:
+    n = max(frames, 1)
+    if kind == 0:    # wide, slow push in
+        z, x, y = f"1+0.08*on/{n}", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
+    elif kind == 1:  # close-up on the upper middle (faces, main subject)
+        z, x, y = f"1.32+0.06*on/{n}", "iw/2-(iw/zoom/2)", "max(0,ih*0.40-(ih/zoom/2))"
+    else:            # slow pan left to right
+        z, x, y = "1.20", f"(iw-iw/zoom)*on/{n}", "ih/2-(ih/zoom/2)"
+    return (f"scale={int(W*1.1)}:{int(H*1.1)},zoompan=z='{z}':x='{x}':y='{y}':"
+            f"d={n}:s={W}x{H}:fps={FPS},format=yuv420p")
+
+
 def render(script: dict, images: list, audio: Path, timings, workdir: Path, out: Path, episode: int) -> float:
     colors = random.choice(PALETTE)
     audio_len = probe_duration(audio)
     total = audio_len + 0.6
-    # frame boundaries from the narration timings, so each picture changes
-    # exactly when its sentence starts
     marks = [int(round(st * FPS)) for (st, _, _) in timings] + [int(round(total * FPS))]
     marks[0] = 0
-    clips = []
+    clips, kind = [], 0
     for i, img in enumerate(images):
         frames = max(marks[i + 1] - marks[i], 12)
         frame = workdir / f"frame_{i}.jpg"
         prepare_frame(img, frame, colors)
-        zin = i % 2 == 0  # alternate zoom in / zoom out
-        z = "min(1+0.10*on/{n},1.10)" if zin else "max(1.10-0.10*on/{n},1.0)"
-        z = z.format(n=frames)
-        vf = (f"scale={int(W*1.1)}:{int(H*1.1)},zoompan=z='{z}':x='iw/2-(iw/zoom/2)':"
-              f"y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS},format=yuv420p")
-        clip = workdir / f"clip_{i}.mp4"
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", frame.name, "-vf", vf,
-                        "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast",
-                        "-crf", "20", clip.name], cwd=workdir, check=True)
-        clips.append(clip)
+        shots = max(1, round(frames / (SHOT_MAX * FPS)))
+        base, extra = divmod(frames, shots)
+        for k in range(shots):
+            f = base + (1 if k < extra else 0)
+            clip = workdir / f"clip_{i:02d}_{k}.mp4"
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", frame.name, "-vf", _shot_filter(kind % 3, f),
+                            "-frames:v", str(f), "-c:v", "libx264", "-preset", "veryfast",
+                            "-crf", "20", clip.name], cwd=workdir, check=True)
+            clips.append(clip)
+            kind += 1
     (workdir / "video.txt").write_text("".join(f"file '{c.name}'\n" for c in clips))
     parts = [(None, dur, words) for (_, dur, words) in timings]
     offsets = [m / FPS for m in marks[:-1]]
