@@ -1,10 +1,15 @@
-"""Merak Kutusu: produce one Turkish YouTube Short and upload it.
+"""Merak Kutusu: produce one Turkish story-style YouTube Short and upload it.
 
 Runs unattended in GitHub Actions. Steps:
-  1. Groq (OpenAI-compatible) writes a short "did you know" script as JSON.
-  2. edge-tts narrates it with a Turkish neural voice (free, no key).
-  3. Pillow + FFmpeg render a 1080x1920 video with one caption card per scene.
-  4. YouTube Data API uploads it (resumable upload, refresh-token auth).
+  1. Groq (OpenAI-compatible) writes a short story-style script as JSON:
+     narration per scene plus an English illustration prompt per scene.
+  2. Pollinations (free, no key) draws one cartoon illustration per scene.
+     If an image cannot be fetched, a colour card is used for that scene.
+  3. edge-tts narrates each scene with a Turkish neural voice and reports
+     word timings (Google TTS is the fallback, with estimated timings).
+  4. FFmpeg renders 1080x1920: slow zoom on each illustration, word-by-word
+     captions with the spoken word highlighted, channel/episode header.
+  5. YouTube Data API uploads it (resumable upload, refresh-token auth).
 
 Secrets come only from environment variables:
   GROQ_API_KEY, YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN
@@ -18,10 +23,10 @@ import datetime as dt
 import json
 import os
 import random
-import re
 import subprocess
 import sys
 import textwrap
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,14 +35,19 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 W, H = 1080, 1920
+FPS = 30
 VOICE = os.getenv("TTS_VOICE", "tr-TR-AhmetNeural")
-UA = "merak-kutusu-shorts/1.0 (+https://github.com/furkion67-eng/youtube-autopilot-tr-)"
+UA = "merak-kutusu-shorts/2.0 (+https://github.com/furkion67-eng/youtube-autopilot-tr-)"
 MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+ART_STYLE = ("2D cartoon storybook illustration, flat vibrant colors, bold clean outlines, "
+             "expressive characters, cinematic lighting, detailed background, vertical composition, "
+             "no text, no letters, no watermark")
 CATEGORIES = [
     "Osmanlı tarihi", "antik uygarlıklar", "uzay ve gökbilim", "insan vücudu",
     "hayvanlar dünyası", "okyanuslar", "icatlar ve mucitler", "dünya tarihi",
-    "coğrafya ve ilginç yerler", "dil ve kelimelerin kökeni", "bilim tarihi",
+    "coğrafya ve ilginç yerler", "kelimelerin kökeni", "bilim tarihi",
     "Türkiye'nin ilginç yerleri", "doğa olayları", "teknolojinin tarihi",
+    "ünlü kazalar ve tesadüfler", "kaşifler ve keşifler",
 ]
 PALETTE = [((20, 24, 46), (255, 196, 0)), ((10, 38, 33), (98, 230, 170)),
            ((42, 16, 40), (255, 120, 170)), ((14, 30, 52), (110, 190, 255))]
@@ -45,6 +55,10 @@ PALETTE = [((20, 24, 46), (255, 196, 0)), ((10, 38, 33), (98, 230, 170)),
 
 def log(msg: str) -> None:
     print(f"[merak] {msg}", flush=True)
+
+
+def tr_upper(text: str) -> str:
+    return text.replace("i", "İ").replace("ı", "I").upper()
 
 
 # ---------------------------------------------------------------- script ----
@@ -58,42 +72,64 @@ def _post_json(url: str, payload: dict, headers: dict, timeout: int = 120) -> di
         raise RuntimeError(f"HTTP {e.code}: {e.read().decode()[:300]}") from None
 
 
+SYSTEM_PROMPT = textwrap.dedent("""
+    Sen "Merak Kutusu" adlı Türkçe YouTube Shorts kanalının hikâye anlatıcısısın.
+    Gerçek ve iyi belgelenmiş tek bir olayı, 45-60 saniyelik kısa bir HİKÂYE gibi anlat.
+
+    Doğruluk kuralları (en önemlisi):
+    - Sadece ansiklopedilerde yer alan, tartışmasız olaylar. Emin olmadığın rakam,
+      tarih veya isim kullanma. Efsaneyi gerçek gibi anlatma.
+    - Diyalog ekleyeceksen kısa tut ve gerçekte söylendiği bilinmiyorsa
+      sahneyi canlandırma olarak yaz, tarihî alıntı gibi sunma.
+    - Peygamberleri, din büyüklerini, yaşayan gerçek kişileri ya da çocukları
+      konu alan hikâyeler seçme.
+
+    Anlatım:
+    - 1. sahne güçlü bir kanca: izleyiciyi ilk 2 saniyede yakalayan bir soru ya da şaşırtıcı an.
+      "Merhaba", kanal tanıtımı veya "abone ol" ile başlama.
+    - Sonra olayı sırayla anlat: kim, nerede, ne oldu, gerilim, sürpriz son.
+    - Son sahne kısa bir ders ya da izleyiciye soru ile bitsin.
+    - Konuşma dilinde, akıcı Türkçe. Toplam 110-150 kelime, 6-8 sahne,
+      her sahne 1-2 kısa cümle.
+
+    Her sahne için İngilizce bir görsel tarifi yaz: sahnede ne görünecek
+    (karakterler, kıyafet, mekân, dönem, ışık). Karakterleri her sahnede aynı
+    kelimelerle tarif et ki çizimler birbirine benzesin. Görselde yazı olmasın.
+
+    Sadece JSON döndür:
+    {"topic": "kısa konu adı",
+     "title": "en fazla 70 karakter, merak uyandıran başlık",
+     "characters": "ana karakterlerin İngilizce, sabit görünüm tarifi",
+     "scenes": [{"text": "Türkçe anlatım", "speaker": "konuşan kişi adı ya da boş",
+                 "image": "English scene description"}],
+     "description": "2-3 cümlelik açıklama", "tags": ["5-10 etiket"]}
+""").strip()
+
+
 def write_script(history: list[str]) -> dict:
     key = os.environ["GROQ_API_KEY"]
     category = random.choice(CATEGORIES)
-    recent = "; ".join(history[-60:]) or "yok"
-    system = textwrap.dedent("""
-        Sen "Merak Kutusu" adlı Türkçe YouTube Shorts kanalının senaristisin.
-        Görevin: tek bir şaşırtıcı ama DOĞRULANMIŞ, iyi belgelenmiş bilgi seçip
-        40-50 saniyelik bir anlatım yazmak.
-        Kurallar:
-        - Sadece ansiklopedilerde yer alan, tartışmasız bilgiler. Emin olmadığın
-          rakam, tarih veya isim kullanma; efsaneyi gerçek gibi anlatma.
-        - İlk cümle merak uyandıran bir kanca olsun, kanal tanıtımı ve "abone ol"
-          ile başlama.
-        - Doğal, akıcı, konuşma dilinde Türkçe. Toplam 95-125 kelime.
-        - 5 ila 7 sahne. Her sahne 1-2 kısa cümle.
-        - Sadece JSON döndür, başka hiçbir şey yazma.
-        JSON şeması:
-        {"topic": "kısa konu adı", "title": "en fazla 70 karakter, merak uyandıran",
-         "scenes": ["sahne 1 metni", "..."],
-         "description": "2-3 cümlelik açıklama", "tags": ["5-10 etiket"]}
-    """).strip()
-    user = f"Kategori: {category}. Daha önce işlenen konular (tekrar etme): {recent}"
+    recent = "; ".join(history[-80:]) or "yok"
+    user = f"Kategori: {category}. Daha önce anlatılan konular (tekrar etme): {recent}"
     last_err = None
-    for attempt in range(3):
+    for attempt in range(4):
         data = _post_json(
             "https://api.groq.com/openai/v1/chat/completions",
-            {"model": MODEL, "temperature": 0.9, "max_tokens": 4096,
+            {"model": MODEL, "temperature": 0.9, "max_tokens": 6000,
              "response_format": {"type": "json_object"},
-             "messages": [{"role": "system", "content": system},
+             "messages": [{"role": "system", "content": SYSTEM_PROMPT},
                           {"role": "user", "content": user}]},
             {"Authorization": f"Bearer {key}"})
         content = (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
         try:
             script = json.loads(content)
-            scenes = [s.strip() for s in script["scenes"] if str(s).strip()]
-            if 4 <= len(scenes) <= 8 and script.get("title"):
+            scenes = []
+            for s in script["scenes"]:
+                text = str(s.get("text", "")).strip()
+                if text:
+                    scenes.append({"text": text, "speaker": str(s.get("speaker") or "").strip(),
+                                   "image": str(s.get("image") or "").strip()})
+            if 5 <= len(scenes) <= 9 and script.get("title"):
                 script["scenes"] = scenes
                 script["category"] = category
                 return script
@@ -104,10 +140,90 @@ def write_script(history: list[str]) -> dict:
     raise RuntimeError(f"Could not get a valid script: {last_err}")
 
 
+# ---------------------------------------------------------------- images ----
+def fetch_image(prompt: str, seed: int, out: Path, tries: int = 3) -> bool:
+    """Pollinations anonymous tier: max 768x768 area, one request per ~45 s."""
+    url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt, safe="") +
+           f"?width=576&height=1024&seed={seed}")
+    for attempt in range(tries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=180) as r:
+                data = r.read()
+            out.write_bytes(data)
+            with Image.open(out) as im:
+                im.verify()
+            return True
+        except urllib.error.HTTPError as e:
+            wait = int(e.headers.get("Retry-After") or 50) if e.code in (402, 429) else 20
+            log(f"image HTTP {e.code}; waiting {wait}s")
+            time.sleep(min(wait, 120))
+        except Exception as e:  # noqa: BLE001
+            log(f"image attempt {attempt + 1} failed: {type(e).__name__}")
+            time.sleep(20)
+    return False
+
+
+def make_images(script: dict, workdir: Path) -> list[Path | None]:
+    seed = random.randint(1, 10_000_000)  # same seed for all scenes keeps the look steady
+    chars = script.get("characters", "")
+    paths: list[Path | None] = []
+    for i, scene in enumerate(script["scenes"]):
+        if i:
+            time.sleep(47)  # respect the anonymous rate limit
+        prompt = f"{scene['image']}. Characters: {chars}. Style: {ART_STYLE}"[:900]
+        p = workdir / f"img_{i}.jpg"
+        ok = fetch_image(prompt, seed, p)
+        log(f"image {i + 1}/{len(script['scenes'])}: {'ok' if ok else 'FAILED, colour card'}")
+        paths.append(p if ok else None)
+    return paths
+
+
+def _font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont:
+    name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+    for d in ["/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu"]:
+        p = Path(d) / name
+        if p.exists():
+            return ImageFont.truetype(str(p), size)
+    return ImageFont.load_default()
+
+
+def prepare_frame(src: Path | None, out: Path, colors) -> None:
+    """Cover-fit to 1188x2112 (10% headroom for the zoom), drop the bottom strip
+    where the free-tier logo sits, and darken the lower third for captions."""
+    BW, BH = int(W * 1.1), int(H * 1.1)
+    if src is not None:
+        im = Image.open(src).convert("RGB")
+        im = im.crop((0, 0, im.width, int(im.height * 0.94)))
+        scale = max(BW / im.width, BH / im.height)
+        im = im.resize((int(im.width * scale) + 1, int(im.height * scale) + 1), Image.LANCZOS)
+        left, top = (im.width - BW) // 2, (im.height - BH) // 2
+        im = im.crop((left, top, left + BW, top + BH))
+    else:
+        bg, _ = colors
+        im = Image.new("RGB", (BW, BH), bg)
+    shade = Image.new("L", (BW, BH), 0)
+    d = ImageDraw.Draw(shade)
+    for y in range(int(BH * 0.55), BH):
+        d.line([(0, y), (BW, y)], fill=int(150 * (y - BH * 0.55) / (BH * 0.45)))
+    for y in range(0, int(BH * 0.14)):
+        d.line([(0, y), (BW, y)], fill=int(110 * (1 - y / (BH * 0.14))))
+    im = Image.composite(Image.new("RGB", (BW, BH), (0, 0, 0)), im, shade)
+    im.save(out, quality=94)
+
+
 # ----------------------------------------------------------------- voice ----
-async def _tts(text: str, out: Path) -> None:
+async def _edge(text: str, out: Path) -> list[tuple[float, float, str]]:
     import edge_tts
-    await edge_tts.Communicate(text, VOICE, rate="+6%").save(str(out))
+    comm = edge_tts.Communicate(text, VOICE, rate="+4%", boundary="WordBoundary")
+    words = []
+    with open(out, "wb") as f:
+        async for chunk in comm.stream():
+            if chunk["type"] == "audio":
+                f.write(chunk["data"])
+            elif chunk["type"] == "WordBoundary":
+                words.append((chunk["offset"] / 1e7, chunk["duration"] / 1e7, chunk["text"]))
+    return words
 
 
 def _gtts(text: str, out: Path) -> None:
@@ -115,23 +231,15 @@ def _gtts(text: str, out: Path) -> None:
     gTTS(text=text, lang="tr").save(str(out))
 
 
-def narrate(scenes: list[str], workdir: Path) -> list[tuple[Path, float]]:
-    """Edge neural voice first; Google TTS as a fallback so a day is never lost."""
-    parts = []
-    engine = "edge"
-    for i, text in enumerate(scenes):
-        mp3 = workdir / f"voice_{i}.mp3"
-        if engine == "edge":
-            try:
-                asyncio.run(_tts(text, mp3))
-            except Exception as e:  # noqa: BLE001
-                log(f"edge-tts failed ({type(e).__name__}); switching to Google TTS")
-                engine = "gtts"
-        if engine == "gtts":
-            _gtts(text, mp3)
-        parts.append((mp3, probe_duration(mp3)))
-    log(f"narration engine: {engine}")
-    return parts
+def estimate_words(text: str, dur: float) -> list[tuple[float, float, str]]:
+    tokens = text.split()
+    total = sum(len(t) + 1 for t in tokens) or 1
+    t, out = 0.05, []
+    for tok in tokens:
+        d = (dur - 0.1) * (len(tok) + 1) / total
+        out.append((t, d, tok))
+        t += d
+    return out
 
 
 def probe_duration(path: Path) -> float:
@@ -140,91 +248,121 @@ def probe_duration(path: Path) -> float:
     return float(out.stdout.strip())
 
 
+def narrate(scenes: list[dict], workdir: Path) -> list[tuple[Path, float, list]]:
+    parts, engine = [], "edge"
+    for i, scene in enumerate(scenes):
+        mp3 = workdir / f"voice_{i}.mp3"
+        words: list = []
+        if engine == "edge":
+            try:
+                words = asyncio.run(_edge(scene["text"], mp3))
+            except Exception as e:  # noqa: BLE001
+                log(f"edge-tts failed ({type(e).__name__}); switching to Google TTS")
+                engine = "gtts"
+        if engine == "gtts":
+            _gtts(scene["text"], mp3)
+        dur = probe_duration(mp3)
+        if not words:
+            words = estimate_words(scene["text"], dur)
+        parts.append((mp3, dur, words))
+    log(f"narration engine: {engine}")
+    return parts
+
+
+# -------------------------------------------------------------- captions ----
+def _ass_time(t: float) -> str:
+    t = max(t, 0)
+    return f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"
+
+
+def _esc(s: str) -> str:
+    return s.replace("\\", "").replace("{", "(").replace("}", ")")
+
+
+def build_ass(script: dict, parts, offsets: list[float], episode: int, total: float) -> str:
+    head = textwrap.dedent(f"""
+        [Script Info]
+        ScriptType: v4.00+
+        PlayResX: {W}
+        PlayResY: {H}
+        WrapStyle: 0
+
+        [V4+ Styles]
+        Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+        Style: Cap,DejaVu Sans,82,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,0,0,1,7,3,2,70,70,560,1
+        Style: Brand,DejaVu Sans,46,&H0000C4FF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,2,0,1,4,0,8,40,40,70,1
+        Style: Ep,DejaVu Sans,34,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,1,0,1,3,0,8,40,40,130,1
+        Style: Who,DejaVu Sans,44,&H00FFFFFF,&H00FFFFFF,&H00000000,&HC8202020,1,0,0,0,100,100,0,0,3,10,0,2,70,70,700,1
+
+        [Events]
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+    """).strip()
+    ev = [f"Dialogue: 1,{_ass_time(0)},{_ass_time(total)},Brand,,0,0,0,,MERAK KUTUSU",
+          f"Dialogue: 1,{_ass_time(0)},{_ass_time(total)},Ep,,0,0,0,,"
+          f"{_esc(tr_upper(script.get('topic', '')))[:38]}  •  #{episode}"]
+    for scene, (_, dur, words), off in zip(script["scenes"], parts, offsets):
+        if scene.get("speaker"):
+            ev.append(f"Dialogue: 2,{_ass_time(off)},{_ass_time(off + dur)},Who,,0,0,0,,"
+                      f"{_esc(scene['speaker'])}")
+        # chunks of up to 3 words; the word being spoken turns yellow and grows
+        chunks = [words[i:i + 3] for i in range(0, len(words), 3)]
+        for ci, chunk in enumerate(chunks):
+            c_end = (chunks[ci + 1][0][0] if ci + 1 < len(chunks) else dur)
+            for wi, (ws, wd, _) in enumerate(chunk):
+                start = off + ws
+                end = off + (chunk[wi + 1][0] if wi + 1 < len(chunk) else c_end)
+                if end <= start:
+                    continue
+                txt = []
+                for wj, (_, _, w) in enumerate(chunk):
+                    w = _esc(w)
+                    if wj == wi:
+                        txt.append(r"{\c&H0000D7FF&\fscx112\fscy112}" + w + r"{\c&H00FFFFFF&\fscx100\fscy100}")
+                    else:
+                        txt.append(w)
+                ev.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Cap,,0,0,0,,"
+                          + " ".join(txt))
+    return head + "\n" + "\n".join(ev) + "\n"
+
+
 # ---------------------------------------------------------------- render ----
-def tr_upper(text: str) -> str:
-    return text.replace("i", "İ").replace("ı", "I").upper()
-
-
-def _font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont:
-    names = ["DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"]
-    for d in ["/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu"]:
-        for n in names:
-            p = Path(d) / n
-            if p.exists():
-                return ImageFont.truetype(str(p), size)
-    return ImageFont.load_default()
-
-
-def _wrap(draw: ImageDraw.ImageDraw, text: str, font, max_w: int) -> list[str]:
-    lines, cur = [], ""
-    for word in text.split():
-        trial = f"{cur} {word}".strip()
-        if draw.textlength(trial, font=font) <= max_w:
-            cur = trial
-        else:
-            if cur:
-                lines.append(cur)
-            cur = word
-    if cur:
-        lines.append(cur)
-    return lines
-
-
-def make_card(text: str, index: int, total: int, topic: str, out: Path, colors) -> None:
-    bg, accent = colors
-    img = Image.new("RGB", (W, H), bg)
-    d = ImageDraw.Draw(img)
-    # soft vignette band
-    for y in range(H):
-        shade = int(18 * abs(y - H / 2) / (H / 2))
-        d.line([(0, y), (W, y)], fill=tuple(max(0, c - shade) for c in bg))
-    d.text((W // 2, 170), "MERAK KUTUSU", font=_font(54), fill=accent, anchor="mm")
-    d.text((W // 2, 245), tr_upper(topic)[:34], font=_font(34, bold=False),
-           fill=(220, 220, 230), anchor="mm")
-    size = 76
-    font = _font(size)
-    lines = _wrap(d, text, font, W - 160)
-    while len(lines) > 7 and size > 52:
-        size -= 6
-        font = _font(size)
-        lines = _wrap(d, text, font, W - 160)
-    line_h = int(size * 1.32)
-    y = H // 2 - (len(lines) * line_h) // 2
-    for line in lines:
-        d.text((W // 2 + 3, y + 3), line, font=font, fill=(0, 0, 0), anchor="mt")
-        d.text((W // 2, y), line, font=font, fill=(255, 255, 255), anchor="mt")
-        y += line_h
-    # progress dots
-    gap = 44
-    x0 = W // 2 - gap * (total - 1) // 2
-    for i in range(total):
-        r = 11 if i == index else 7
-        c = accent if i <= index else (90, 90, 110)
-        d.ellipse([x0 + i * gap - r, H - 230 - r, x0 + i * gap + r, H - 230 + r], fill=c)
-    img.save(out)
-
-
-def render(script: dict, voice_parts: list[tuple[Path, float]], workdir: Path, out: Path) -> float:
+def render(script: dict, images: list, parts, workdir: Path, out: Path, episode: int) -> float:
     colors = random.choice(PALETTE)
-    concat_lines, audio_lines = [], []
-    total = 0.0
-    for i, (text, (mp3, dur)) in enumerate(zip(script["scenes"], voice_parts)):
-        card = workdir / f"card_{i}.png"
-        make_card(text, i, len(voice_parts), script.get("topic", ""), card, colors)
-        hold = dur + 0.25
-        total += hold
-        concat_lines += [f"file '{card.name}'", f"duration {hold:.3f}"]
-        audio_lines.append(f"file '{mp3.name}'")
-    concat_lines.append(f"file 'card_{len(voice_parts) - 1}.png'")
-    (workdir / "video.txt").write_text("\n".join(concat_lines) + "\n")
-    (workdir / "audio.txt").write_text("\n".join(audio_lines) + "\n")
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", "audio.txt",
-                    "-af", "apad=pad_dur=0.25", "-c:a", "aac", "-b:a", "160k", "voice.m4a"],
-                   cwd=workdir, check=True)
+    clips, offsets, t = [], [], 0.0
+    gap = 0.2
+    for i, (img, (mp3, dur, _)) in enumerate(zip(images, parts)):
+        frame = workdir / f"frame_{i}.jpg"
+        prepare_frame(img, frame, colors)
+        hold = dur + gap
+        frames = int(round(hold * FPS))
+        zin = i % 2 == 0  # alternate zoom in / zoom out
+        z = "min(1+0.10*on/{n},1.10)" if zin else "max(1.10-0.10*on/{n},1.0)"
+        z = z.format(n=frames)
+        vf = (f"scale={int(W*1.1)}:{int(H*1.1)},zoompan=z='{z}':x='iw/2-(iw/zoom/2)':"
+              f"y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS},format=yuv420p")
+        clip = workdir / f"clip_{i}.mp4"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", frame.name, "-vf", vf,
+                        "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast",
+                        "-crf", "20", clip.name], cwd=workdir, check=True)
+        clips.append(clip)
+        offsets.append(t)
+        t += frames / FPS
+    total = t
+    (workdir / "video.txt").write_text("".join(f"file '{c.name}'\n" for c in clips))
+    # audio: each scene padded to exactly its clip length
+    filt, inputs = [], []
+    for i, ((mp3, dur, _), off) in enumerate(zip(parts, offsets)):
+        inputs += ["-i", mp3.name]
+        clip_len = (offsets[i + 1] if i + 1 < len(offsets) else total) - off
+        filt.append(f"[{i}:a]aresample=44100,apad,atrim=0:{clip_len:.3f}[a{i}]")
+    filt.append("".join(f"[a{i}]" for i in range(len(parts))) + f"concat=n={len(parts)}:v=0:a=1[aout]")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(filt),
+                    "-map", "[aout]", "-c:a", "aac", "-b:a", "160k", "voice.m4a"], cwd=workdir, check=True)
+    (workdir / "captions.ass").write_text(build_ass(script, parts, offsets, episode, total), encoding="utf-8")
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", "video.txt",
-                    "-i", "voice.m4a", "-vf", "fps=30,format=yuv420p", "-c:v", "libx264",
-                    "-preset", "veryfast", "-crf", "21", "-c:a", "copy", "-shortest",
-                    "-movflags", "+faststart", str(out.resolve())], cwd=workdir, check=True)
+                    "-i", "voice.m4a", "-vf", "ass=captions.ass", "-c:v", "libx264", "-preset", "veryfast",
+                    "-crf", "21", "-c:a", "copy", "-shortest", "-movflags", "+faststart",
+                    str(out.resolve())], cwd=workdir, check=True)
     return total
 
 
@@ -236,7 +374,8 @@ def access_token() -> str:
         "refresh_token": os.environ["YT_REFRESH_TOKEN"],
         "grant_type": "refresh_token",
     }).encode()
-    req = urllib.request.Request("https://oauth2.googleapis.com/token", data=body, method="POST")
+    req = urllib.request.Request("https://oauth2.googleapis.com/token", data=body, method="POST",
+                                 headers={"User-Agent": UA})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.loads(r.read().decode())["access_token"]
@@ -244,14 +383,15 @@ def access_token() -> str:
         raise RuntimeError(f"OAuth token refresh failed: HTTP {e.code} {e.read().decode()[:200]}") from None
 
 
-def upload(path: Path, script: dict, privacy: str) -> str:
+def upload(path: Path, script: dict, privacy: str, episode: int) -> str:
     token = access_token()
-    title = script["title"].strip()[:95]
+    title = script["title"].strip()[:90]
     if "#shorts" not in title.lower():
         title = f"{title} #shorts"[:100]
     description = (script.get("description", "").strip() +
-                   "\n\nHer gün yeni bir merak: Merak Kutusu."
-                   "\nBu videonun anlatımı ve seslendirmesi yapay zekâ yardımıyla hazırlanmıştır."
+                   f"\n\nMerak Kutusu #{episode}. Her gün yeni bir merak."
+                   "\nBu videonun anlatımı, görselleri ve seslendirmesi yapay zekâ yardımıyla hazırlanmıştır;"
+                   " görseller temsilîdir."
                    "\n#shorts #bilgi #merakkutusu")
     tags = [t for t in script.get("tags", []) if isinstance(t, str)][:12] + ["shorts", "merak kutusu"]
     meta = {
@@ -265,14 +405,16 @@ def upload(path: Path, script: dict, privacy: str) -> str:
         "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
         data=json.dumps(meta).encode(), method="POST",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8",
-                 "X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": str(size)})
+                 "X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": str(size),
+                 "User-Agent": UA})
     try:
         with urllib.request.urlopen(init, timeout=60) as r:
             location = r.headers["Location"]
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"Upload init failed: HTTP {e.code} {e.read().decode()[:400]}") from None
     put = urllib.request.Request(location, data=path.read_bytes(), method="PUT",
-                                 headers={"Authorization": f"Bearer {token}", "Content-Type": "video/mp4"})
+                                 headers={"Authorization": f"Bearer {token}", "Content-Type": "video/mp4",
+                                          "User-Agent": UA})
     try:
         with urllib.request.urlopen(put, timeout=600) as r:
             video = json.loads(r.read().decode())
@@ -296,24 +438,29 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     hist_path = Path(args.history)
     history = json.loads(hist_path.read_text()) if hist_path.exists() else []
+    episode = len(history) + 2  # episode #1 was the first, card-style upload
 
     script = (json.loads(Path(args.script_json).read_text()) if args.script_json
               else write_script(history))
-    log(f"topic: {script.get('topic')} | title: {script['title']} | scenes: {len(script['scenes'])}")
+    log(f"#{episode} topic: {script.get('topic')} | title: {script['title']} | scenes: {len(script['scenes'])}")
     (out / "script.json").write_text(json.dumps(script, ensure_ascii=False, indent=2))
 
-    voice = narrate(script["scenes"], out)
-    stamp = dt.datetime.utcnow().strftime("%Y%m%d-%H%M")
+    parts = narrate(script["scenes"], out)
+    images = make_images(script, out)
+    if not any(images):
+        log("WARNING: no illustrations could be fetched; video uses colour cards")
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M")
     video = out / f"merak-kutusu-{stamp}.mp4"
-    seconds = render(script, voice, out, video)
-    log(f"rendered {video.name}: {seconds:.1f}s, {video.stat().st_size // 1024} KB")
+    seconds = render(script, images, parts, out, video, episode)
+    log(f"rendered {video.name}: {seconds:.1f}s, {video.stat().st_size // 1024} KB, "
+        f"{sum(1 for i in images if i)}/{len(images)} illustrations")
     if seconds > 175:
         raise RuntimeError("Video longer than the 3-minute Shorts limit")
 
     if args.no_upload:
         log("upload skipped (--no-upload)")
     else:
-        vid = upload(video, script, args.privacy)
+        vid = upload(video, script, args.privacy, episode)
         log(f"uploaded: https://youtube.com/shorts/{vid} (privacy={args.privacy})")
         (out / "video_id.txt").write_text(vid)
 
