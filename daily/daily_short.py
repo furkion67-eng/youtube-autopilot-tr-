@@ -39,9 +39,11 @@ FPS = 30
 VOICE = os.getenv("TTS_VOICE", "tr-TR-AhmetNeural")
 UA = "merak-kutusu-shorts/2.0 (+https://github.com/furkion67-eng/youtube-autopilot-tr-)"
 MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-ART_STYLE = ("2D cartoon storybook illustration, flat vibrant colors, bold clean outlines, "
-             "expressive characters, cinematic lighting, detailed background, vertical composition, "
-             "no text, no letters, no watermark")
+ART_STYLE = ("high quality 2D animated film still, modern cartoon style, clean bold outlines, "
+             "soft cel shading, vibrant warm colors, expressive faces with large eyes, consistent character design, "
+             "rich detailed painted background, cinematic lighting and depth, centered subject, "
+             "vertical 9:16 composition, sharp focus, masterpiece, "
+             "no text, no letters, no captions, no watermark, no blur, no extra limbs")
 CATEGORIES = [
     "Osmanlı tarihi", "antik uygarlıklar", "uzay ve gökbilim", "insan vücudu",
     "hayvanlar dünyası", "okyanuslar", "icatlar ve mucitler", "dünya tarihi",
@@ -89,6 +91,9 @@ SYSTEM_PROMPT = textwrap.dedent("""
       "Merhaba", kanal tanıtımı veya "abone ol" ile başlama.
     - Sonra olayı sırayla anlat: kim, nerede, ne oldu, gerilim, sürpriz son.
     - Son sahne kısa bir ders ya da izleyiciye soru ile bitsin.
+    - Sesli okunacağını unutma: bir arkadaşına heyecanla anlatır gibi yaz. Kısa ve uzun
+      cümleleri karıştır, virgül ve soru işaretiyle doğal duraklamalar ver,
+      ünlem ve gereksiz sıfat yığınından kaçın.
     - Konuşma dilinde, akıcı Türkçe. Toplam 110-150 kelime, 6-8 sahne,
       her sahne 1-2 kısa cümle.
 
@@ -141,7 +146,7 @@ def write_script(history: list[str]) -> dict:
 
 
 # ---------------------------------------------------------------- images ----
-def fetch_image(prompt: str, seed: int, out: Path, tries: int = 3) -> bool:
+def fetch_image(prompt: str, seed: int, out: Path, tries: int = 5) -> bool:
     """Pollinations anonymous tier: max 768x768 area, one request per ~45 s."""
     url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt, safe="") +
            f"?width=576&height=1024&seed={seed}")
@@ -155,7 +160,7 @@ def fetch_image(prompt: str, seed: int, out: Path, tries: int = 3) -> bool:
                 im.verify()
             return True
         except urllib.error.HTTPError as e:
-            wait = int(e.headers.get("Retry-After") or 50) if e.code in (402, 429) else 20
+            wait = int(e.headers.get("Retry-After") or 50) if e.code in (402, 429) else 50
             log(f"image HTTP {e.code}; waiting {wait}s")
             time.sleep(min(wait, 120))
         except Exception as e:  # noqa: BLE001
@@ -175,7 +180,8 @@ def make_images(script: dict, workdir: Path) -> list[Path | None]:
         p = workdir / f"img_{i}.jpg"
         ok = fetch_image(prompt, seed, p)
         log(f"image {i + 1}/{len(script['scenes'])}: {'ok' if ok else 'FAILED, colour card'}")
-        paths.append(p if ok else None)
+        # a failed picture reuses the previous one instead of an empty card
+        paths.append(p if ok else (paths[-1] if paths else None))
     return paths
 
 
@@ -199,6 +205,9 @@ def prepare_frame(src: Path | None, out: Path, colors) -> None:
         im = im.resize((int(im.width * scale) + 1, int(im.height * scale) + 1), Image.LANCZOS)
         left, top = (im.width - BW) // 2, (im.height - BH) // 2
         im = im.crop((left, top, left + BW, top + BH))
+        from PIL import ImageEnhance, ImageFilter
+        im = im.filter(ImageFilter.UnsharpMask(radius=2.2, percent=90, threshold=2))
+        im = ImageEnhance.Color(im).enhance(1.08)
     else:
         bg, _ = colors
         im = Image.new("RGB", (BW, BH), bg)
@@ -215,7 +224,7 @@ def prepare_frame(src: Path | None, out: Path, colors) -> None:
 # ----------------------------------------------------------------- voice ----
 async def _edge(text: str, out: Path) -> list[tuple[float, float, str]]:
     import edge_tts
-    comm = edge_tts.Communicate(text, VOICE, rate="+4%", boundary="WordBoundary")
+    comm = edge_tts.Communicate(text, VOICE, rate=os.getenv("TTS_RATE", "+0%"), boundary="WordBoundary")
     words = []
     with open(out, "wb") as f:
         async for chunk in comm.stream():
@@ -248,25 +257,62 @@ def probe_duration(path: Path) -> float:
     return float(out.stdout.strip())
 
 
-def narrate(scenes: list[dict], workdir: Path) -> list[tuple[Path, float, list]]:
-    parts, engine = [], "edge"
-    for i, scene in enumerate(scenes):
+def split_by_scene(texts: list[str], words: list, total: float):
+    """Assign each spoken word to its scene by locating it in the joined text."""
+    joined, bounds, pos = "", [], 0
+    for t in texts:
+        start = len(joined)
+        joined += t + "\n\n"
+        bounds.append((start, len(joined)))
+    low = joined.lower()
+    per_scene: list[list] = [[] for _ in texts]
+    scene = 0
+    for (off, dur, w) in words:
+        idx = low.find(w.lower(), pos)
+        if idx >= 0 and idx - pos < 80:
+            pos = idx + len(w)
+            while scene + 1 < len(bounds) and idx >= bounds[scene][1]:
+                scene += 1
+        per_scene[scene].append((off, dur, w))
+    starts = [0.0]
+    for i in range(1, len(texts)):
+        starts.append(per_scene[i][0][0] - 0.12 if per_scene[i] else starts[-1] + 0.5)
+    timings = []
+    for i in range(len(texts)):
+        st = starts[i]
+        en = starts[i + 1] if i + 1 < len(texts) else total
+        rel = [(o - st, d, w) for (o, d, w) in per_scene[i]]
+        timings.append((st, max(en - st, 0.6), rel))
+    return timings
+
+
+def narrate(scenes: list[dict], workdir: Path):
+    """Speak the whole story in ONE pass so intonation flows across scenes.
+    Returns (audio file, [(start, duration, words relative to start)] per scene)."""
+    texts = [s["text"] for s in scenes]
+    full = workdir / "voice.mp3"
+    try:
+        words = asyncio.run(_edge("\n\n".join(texts), full))
+        total = probe_duration(full)
+        if len(words) >= len(" ".join(texts).split()) * 0.6:
+            log(f"narration engine: edge ({VOICE}), {total:.1f}s, {len(words)} word timings")
+            return full, split_by_scene(texts, words, total)
+        log("edge-tts returned too few word timings; using Google TTS")
+    except Exception as e:  # noqa: BLE001
+        log(f"edge-tts failed ({type(e).__name__}); using Google TTS")
+    parts, timings, t = [], [], 0.0
+    for i, text in enumerate(texts):
         mp3 = workdir / f"voice_{i}.mp3"
-        words: list = []
-        if engine == "edge":
-            try:
-                words = asyncio.run(_edge(scene["text"], mp3))
-            except Exception as e:  # noqa: BLE001
-                log(f"edge-tts failed ({type(e).__name__}); switching to Google TTS")
-                engine = "gtts"
-        if engine == "gtts":
-            _gtts(scene["text"], mp3)
+        _gtts(text, mp3)
         dur = probe_duration(mp3)
-        if not words:
-            words = estimate_words(scene["text"], dur)
-        parts.append((mp3, dur, words))
-    log(f"narration engine: {engine}")
-    return parts
+        parts.append(mp3)
+        timings.append((t, dur, estimate_words(text, dur)))
+        t += dur
+    (workdir / "gtts.txt").write_text("".join(f"file '{m.name}'\n" for m in parts))
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", "gtts.txt",
+                    "-c:a", "libmp3lame", "-q:a", "3", full.name], cwd=workdir, check=True)
+    log("narration engine: gtts")
+    return full, timings
 
 
 # -------------------------------------------------------------- captions ----
@@ -326,15 +372,19 @@ def build_ass(script: dict, parts, offsets: list[float], episode: int, total: fl
 
 
 # ---------------------------------------------------------------- render ----
-def render(script: dict, images: list, parts, workdir: Path, out: Path, episode: int) -> float:
+def render(script: dict, images: list, audio: Path, timings, workdir: Path, out: Path, episode: int) -> float:
     colors = random.choice(PALETTE)
-    clips, offsets, t = [], [], 0.0
-    gap = 0.2
-    for i, (img, (mp3, dur, _)) in enumerate(zip(images, parts)):
+    audio_len = probe_duration(audio)
+    total = audio_len + 0.6
+    # frame boundaries from the narration timings, so each picture changes
+    # exactly when its sentence starts
+    marks = [int(round(st * FPS)) for (st, _, _) in timings] + [int(round(total * FPS))]
+    marks[0] = 0
+    clips = []
+    for i, img in enumerate(images):
+        frames = max(marks[i + 1] - marks[i], 12)
         frame = workdir / f"frame_{i}.jpg"
         prepare_frame(img, frame, colors)
-        hold = dur + gap
-        frames = int(round(hold * FPS))
         zin = i % 2 == 0  # alternate zoom in / zoom out
         z = "min(1+0.10*on/{n},1.10)" if zin else "max(1.10-0.10*on/{n},1.0)"
         z = z.format(n=frames)
@@ -345,23 +395,14 @@ def render(script: dict, images: list, parts, workdir: Path, out: Path, episode:
                         "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast",
                         "-crf", "20", clip.name], cwd=workdir, check=True)
         clips.append(clip)
-        offsets.append(t)
-        t += frames / FPS
-    total = t
     (workdir / "video.txt").write_text("".join(f"file '{c.name}'\n" for c in clips))
-    # audio: each scene padded to exactly its clip length
-    filt, inputs = [], []
-    for i, ((mp3, dur, _), off) in enumerate(zip(parts, offsets)):
-        inputs += ["-i", mp3.name]
-        clip_len = (offsets[i + 1] if i + 1 < len(offsets) else total) - off
-        filt.append(f"[{i}:a]aresample=44100,apad,atrim=0:{clip_len:.3f}[a{i}]")
-    filt.append("".join(f"[a{i}]" for i in range(len(parts))) + f"concat=n={len(parts)}:v=0:a=1[aout]")
-    subprocess.run(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(filt),
-                    "-map", "[aout]", "-c:a", "aac", "-b:a", "160k", "voice.m4a"], cwd=workdir, check=True)
+    parts = [(None, dur, words) for (_, dur, words) in timings]
+    offsets = [m / FPS for m in marks[:-1]]
     (workdir / "captions.ass").write_text(build_ass(script, parts, offsets, episode, total), encoding="utf-8")
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", "video.txt",
-                    "-i", "voice.m4a", "-vf", "ass=captions.ass", "-c:v", "libx264", "-preset", "veryfast",
-                    "-crf", "21", "-c:a", "copy", "-shortest", "-movflags", "+faststart",
+                    "-i", audio.name, "-vf", "ass=captions.ass", "-af", f"apad,atrim=0:{total:.3f}",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+                    "-c:a", "aac", "-b:a", "160k", "-t", f"{total:.3f}", "-movflags", "+faststart",
                     str(out.resolve())], cwd=workdir, check=True)
     return total
 
@@ -445,13 +486,13 @@ def main() -> int:
     log(f"#{episode} topic: {script.get('topic')} | title: {script['title']} | scenes: {len(script['scenes'])}")
     (out / "script.json").write_text(json.dumps(script, ensure_ascii=False, indent=2))
 
-    parts = narrate(script["scenes"], out)
+    audio, timings = narrate(script["scenes"], out)
     images = make_images(script, out)
     if not any(images):
         log("WARNING: no illustrations could be fetched; video uses colour cards")
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M")
     video = out / f"merak-kutusu-{stamp}.mp4"
-    seconds = render(script, images, parts, out, video, episode)
+    seconds = render(script, images, audio, timings, out, video, episode)
     log(f"rendered {video.name}: {seconds:.1f}s, {video.stat().st_size // 1024} KB, "
         f"{sum(1 for i in images if i)}/{len(images)} illustrations")
     if seconds > 175:
