@@ -116,20 +116,29 @@ SYSTEM_PROMPT = textwrap.dedent("""
 """).strip()
 
 
+MIN_WORDS, MAX_WORDS = 90, 160  # about 40-65 seconds of narration
+
+
 def write_script(history: list[str]) -> dict:
     key = os.environ["GROQ_API_KEY"]
     category = random.choice(CATEGORIES)
     recent = "; ".join(history[-80:]) or "yok"
     user = f"Kategori: {category}. Daha önce anlatılan konular (tekrar etme): {recent}"
-    last_err = None
+    last_err, spare, spare_gap = None, None, 0
     for attempt in range(4):
-        data = _post_json(
-            "https://api.groq.com/openai/v1/chat/completions",
-            {"model": MODEL, "temperature": 0.9, "max_tokens": 6000,
-             "response_format": {"type": "json_object"},
-             "messages": [{"role": "system", "content": SYSTEM_PROMPT},
-                          {"role": "user", "content": user}]},
-            {"Authorization": f"Bearer {key}"})
+        try:
+            data = _post_json(
+                "https://api.groq.com/openai/v1/chat/completions",
+                {"model": MODEL, "temperature": 0.9, "max_tokens": 6000,
+                 "response_format": {"type": "json_object"},
+                 "messages": [{"role": "system", "content": SYSTEM_PROMPT},
+                              {"role": "user", "content": user}]},
+                {"Authorization": f"Bearer {key}"})
+        except (RuntimeError, OSError, ValueError) as e:  # rate limit, timeout, bad reply
+            last_err = str(e)[:200]
+            log(f"script attempt {attempt + 1} failed ({last_err}); waiting 20s")
+            time.sleep(20)
+            continue
         content = (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
         try:
             script = json.loads(content)
@@ -142,11 +151,21 @@ def write_script(history: list[str]) -> dict:
             if 5 <= len(scenes) <= 9 and script.get("title"):
                 script["scenes"] = scenes
                 script["category"] = category
-                return script
-            last_err = f"bad shape: {len(scenes)} scenes"
+                count = sum(len(x["text"].split()) for x in scenes)
+                if MIN_WORDS <= count <= MAX_WORDS:
+                    return script
+                gap = max(MIN_WORDS - count, count - MAX_WORDS)
+                if spare is None or gap < spare_gap:
+                    spare, spare_gap = script, gap
+                last_err = f"{count} words, want {MIN_WORDS}-{MAX_WORDS}"
+            else:
+                last_err = f"bad shape: {len(scenes)} scenes"
         except Exception as e:  # noqa: BLE001 - retry on any parse problem
             last_err = repr(e)
         log(f"script attempt {attempt + 1} rejected ({last_err}); retrying")
+    if spare is not None:  # a slightly long or short story beats no video today
+        log(f"using the script closest to the target length ({last_err})")
+        return spare
     raise RuntimeError(f"Could not get a valid script: {last_err}")
 
 
@@ -632,7 +651,8 @@ def access_token() -> str:
         raise RuntimeError(f"OAuth token refresh failed: HTTP {e.code} {e.read().decode()[:200]}") from None
 
 
-def upload(path: Path, script: dict, privacy: str, episode: int) -> str:
+def upload(path: Path, script: dict, privacy: str, episode: int) -> tuple[str, str]:
+    """Return the video id and the privacy status YouTube actually applied."""
     token = access_token()
     title = script["title"].strip()[:90]
     if "#shorts" not in title.lower():
@@ -669,7 +689,7 @@ def upload(path: Path, script: dict, privacy: str, episode: int) -> str:
             video = json.loads(r.read().decode())
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"Upload failed: HTTP {e.code} {e.read().decode()[:400]}") from None
-    return video["id"]
+    return video["id"], (video.get("status") or {}).get("privacyStatus", "unknown")
 
 
 # ------------------------------------------------------------------ main ----
@@ -709,8 +729,10 @@ def main() -> int:
     if args.no_upload:
         log("upload skipped (--no-upload)")
     else:
-        vid = upload(video, script, args.privacy, episode)
-        log(f"uploaded: https://youtube.com/shorts/{vid} (privacy={args.privacy})")
+        vid, actual = upload(video, script, args.privacy, episode)
+        log(f"uploaded: https://youtube.com/shorts/{vid} (privacy={actual})")
+        if actual != args.privacy:
+            print(f"::warning::asked YouTube for {args.privacy}, it reports {actual}", flush=True)
         (out / "video_id.txt").write_text(vid)
 
     history.append(script.get("topic") or script["title"])
