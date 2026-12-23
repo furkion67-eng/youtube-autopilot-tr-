@@ -26,7 +26,7 @@ concurrency:
 jobs:
   short:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       # This repository uses the SHA-256 object format, so fetch the exact
       # commit archive instead of actions/checkout (same approach as ci.yml).

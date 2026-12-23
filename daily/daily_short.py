@@ -39,9 +39,14 @@ FPS = 30
 VOICE = os.getenv("TTS_VOICE", "tr-TR-AhmetNeural")
 UA = "merak-kutusu-shorts/2.0 (+https://github.com/furkion67-eng/youtube-autopilot-tr-)"
 MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-ART_STYLE = ("flat 2D cartoon illustration, animated TV series style, thick clean black outlines, "
-             "simple cel shading, bright saturated colors, friendly expressive faces, "
-             "simple clean background, single clear subject, NOT photorealistic, not 3D, not a photo")
+ART_STYLE = ("flat 2D cartoon illustration, thick clean black outlines, simple cel shading, "
+             "bright colors, crisp sharp lines, simple clean background, one clear subject")
+# Small, simple faces are what the free image models can draw reliably.
+PEOPLE_STYLE = ("at most two people, full body, medium-wide shot, well separated, simple cartoon "
+                "faces with two small dot eyes, simple hands")
+SAFE_STYLE = ("wide shot, people only as small distant figures seen from behind, no visible faces, "
+              "focus on the place and the objects")
+NO_PEOPLE = "no people, no faces"
 CATEGORIES = [
     "Osmanlı tarihi", "antik uygarlıklar", "uzay ve gökbilim", "insan vücudu",
     "hayvanlar dünyası", "okyanuslar", "icatlar ve mucitler", "dünya tarihi",
@@ -102,6 +107,10 @@ SYSTEM_PROMPT = textwrap.dedent("""
     İnsan sadece cümle bir kişiyle ilgiliyse olsun. Döneme uygun kıyafet ve mekân
     yaz (antik Babil, Osmanlı, 1900'ler gibi). Tek ve net bir ana konu, sade arka plan.
     Karakterleri her sahnede aynı kelimelerle tarif et. Görselde yazı olmasın.
+    Yüz yakın çekimi, kalabalık, birbirine sarılan ya da üst üste duran insanlar yazma:
+    bir sahnede en fazla iki kişi olsun. Sahnelerin en az yarısı insansız olsun; nesneyi,
+    yapıyı, haritayı, doğayı ya da hayvanı göster. "people" alanı, görselde insan
+    varsa true, yoksa false olsun.
     Ayrıca "hook" alanına ekranda ilk 3 saniye büyük yazılacak 2-4 kelimelik
     çarpıcı bir başlık yaz (örnek: "38 DAKİKALIK SAVAŞ").
 
@@ -111,7 +120,7 @@ SYSTEM_PROMPT = textwrap.dedent("""
      "hook": "2-4 kelime, büyük harf",
      "characters": "ana karakterlerin İngilizce, sabit görünüm tarifi",
      "scenes": [{"text": "Türkçe anlatım", "speaker": "konuşan kişi adı ya da boş",
-                 "image": "English scene description"}],
+                 "image": "English scene description", "people": false}],
      "description": "2-3 cümlelik açıklama", "tags": ["5-10 etiket"]}
 """).strip()
 
@@ -147,7 +156,8 @@ def write_script(history: list[str]) -> dict:
                 text = str(s.get("text", "")).strip()
                 if text:
                     scenes.append({"text": text, "speaker": str(s.get("speaker") or "").strip(),
-                                   "image": str(s.get("image") or "").strip()})
+                                   "image": str(s.get("image") or "").strip(),
+                                   "people": s.get("people") is not False})
             if 5 <= len(scenes) <= 9 and script.get("title"):
                 script["scenes"] = scenes
                 script["category"] = category
@@ -172,7 +182,8 @@ def write_script(history: list[str]) -> dict:
 # ---------------------------------------------------------------- images ----
 def fetch_image(prompt: str, seed: int, out: Path, tries: int = 5) -> bool:
     """Pollinations anonymous tier: max 768x768 area, one request per ~45 s."""
-    neg = "photo, photorealistic, realistic skin, 3d render, deformed face, extra fingers, text, watermark"
+    neg = ("photo, photorealistic, 3d render, blurry, deformed face, crossed eyes, merged faces, "
+           "close-up face, crowd, extra limbs, extra fingers, text, watermark")
     url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt, safe="") +
            f"?width=576&height=1024&seed={seed}&negative_prompt=" + urllib.parse.quote(neg, safe=""))
     for attempt in range(tries):
@@ -249,28 +260,108 @@ def fetch_image_cf(prompt: str, seed: int, out: Path, ref: Path | None) -> bool:
     return False
 
 
+QC_MODELS = [m for m in os.getenv(
+    "GEMINI_QC_MODELS", "gemini-3.1-flash-lite,gemini-2.5-flash,gemini-2.5-flash-lite").split(",") if m]
+QC_PROMPT = textwrap.dedent("""
+    You check cartoon illustrations before they are published. Look closely at every face,
+    eye, hand and body. Score 0-10 for drawing quality:
+    10 = clean; 7 = only tiny flaws; 4 = a viewer would notice something wrong;
+    0-3 = merged or misplaced eyes, melted, smeared or blurry faces, fused bodies, extra limbs.
+    Also give 4 or less if the picture is blurry overall, has garbled writing, or does not
+    show this scene: "{scene}"
+    Reply only with JSON: {{"score": 0, "problem": "short reason, empty if clean"}}
+""").strip()
+QC_PASS = 7
+QC_REJECT = 4  # below this, repeating a neighbouring good picture looks better
+IMAGE_TRIES = 3
+IMAGE_BUDGET = 17 * 60  # seconds; after this each scene gets a single try
+
+
+def check_image(path: Path, scene: str) -> tuple[int | None, str]:
+    """Score a picture with Gemini vision (free tier). None means no check was possible."""
+    key = os.getenv("GEMINI_API_KEY")
+    if not key:
+        return None, "no GEMINI_API_KEY"
+    import base64
+    import io
+    with Image.open(path) as im:
+        buf = io.BytesIO()
+        im.convert("RGB").save(buf, "JPEG", quality=92)
+    body = {"contents": [{"role": "user", "parts": [
+                {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(buf.getvalue()).decode()}},
+                {"text": QC_PROMPT.format(scene=scene[:300])}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0}}
+    last = ""
+    for model in QC_MODELS:
+        try:
+            data = _post_json(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                              body, {"x-goog-api-key": key}, timeout=90)
+            text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
+            js = json.loads(text)
+            return max(0, min(10, int(js["score"]))), str(js.get("problem") or "")[:100]
+        except Exception as e:  # noqa: BLE001 - the check must never stop the video
+            last = f"{model}: {str(e)[:120]}"
+    return None, last
+
+
+def image_prompt(scene: dict, chars: str, attempt: int) -> str:
+    """Characters are described only where people belong; the last try hides faces."""
+    if not scene.get("people", True):
+        return f"{ART_STYLE}, {NO_PEOPLE}. Scene: {scene['image']}"[:900]
+    if attempt >= IMAGE_TRIES - 1:
+        return f"{ART_STYLE}, {SAFE_STYLE}. Scene: {scene['image']}"[:900]
+    who = f". Characters: {chars[:250]}" if chars else ""
+    return f"{ART_STYLE}, {PEOPLE_STYLE}. Scene: {scene['image'][:350]}{who}"[:900]
+
+
 def make_images(script: dict, workdir: Path) -> list[Path | None]:
-    seed = random.randint(1, 10_000_000)  # same seed for all scenes keeps the look steady
-    chars = script.get("characters", "")
-    paths: list[Path | None] = []
+    seed = random.randint(1, 10_000_000)
+    chars = str(script.get("characters") or "")
     use_cf = bool(os.getenv("CF_ACCOUNT_ID") and os.getenv("CF_API_TOKEN"))
     log("image engine: " + ("cloudflare flux-2-klein-4b" if use_cf else "pollinations (free tier)"))
-    ref = None
+    if not use_cf:
+        print("::warning::CF_ACCOUNT_ID / CF_API_TOKEN not set: drawings come from the "
+              "low-resolution fallback service", flush=True)
+    started = time.monotonic()
+    ref, last_pollinations = None, None
+    paths: list[Path | None] = []
+    scores: list[int | None] = []
     for i, scene in enumerate(script["scenes"]):
-        prompt = f"{ART_STYLE}. Scene: {scene['image']}. Recurring characters: {chars}"[:900]
-        p = workdir / f"img_{i}.jpg"
-        ok = False
-        if use_cf:
-            ok = fetch_image_cf(prompt, seed, p, ref)
-            if ok and ref is None and chars:
-                ref = p  # first good picture becomes the character reference
-        if not ok:
-            if i:
-                time.sleep(47)  # respect the anonymous Pollinations rate limit
-            ok = fetch_image(prompt, seed, p)
-        log(f"image {i + 1}/{len(script['scenes'])}: {'ok' if ok else 'FAILED, reusing previous'}")
-        # a failed picture reuses the previous one instead of an empty card
-        paths.append(p if ok else (paths[-1] if paths else None))
+        best, best_score = None, None
+        for attempt in range(IMAGE_TRIES):
+            if attempt and time.monotonic() - started > IMAGE_BUDGET:
+                break
+            p = workdir / f"img_{i}_{attempt}.jpg"
+            prompt = image_prompt(scene, chars, attempt)
+            use_ref = ref if scene.get("people", True) and attempt < IMAGE_TRIES - 1 else None
+            ok = use_cf and fetch_image_cf(prompt, seed + attempt * 101, p, use_ref)
+            if not ok:
+                if last_pollinations is not None:  # anonymous limit: one picture per ~45 s
+                    time.sleep(max(0, 47 - (time.monotonic() - last_pollinations)))
+                ok = fetch_image(prompt, seed + attempt * 101, p)
+                last_pollinations = time.monotonic()
+            if not ok:
+                break
+            score, why = check_image(p, scene["image"])
+            log(f"image {i + 1}/{len(script['scenes'])} try {attempt + 1}: "
+                f"{'unchecked' if score is None else f'score {score}/10'}{f' ({why})' if why else ''}")
+            if best is None or (score is not None and (best_score is None or score > best_score)):
+                best, best_score = p, score
+            if score is None or score >= QC_PASS:
+                break
+        if (ref is None and best is not None and chars and scene.get("people", True)
+                and best_score is not None and best_score >= QC_PASS):
+            ref = best  # only a clean picture may become the character reference
+        paths.append(best)
+        scores.append(best_score)
+    usable = [p is not None and (sc is None or sc >= QC_REJECT) for p, sc in zip(paths, scores)]
+    for i, good in enumerate(usable):
+        if good:
+            continue
+        near = sorted((j for j, g in enumerate(usable) if g), key=lambda j: abs(j - i))
+        if near:
+            log(f"image {i + 1}: not good enough, using picture {near[0] + 1} instead")
+            paths[i] = paths[near[0]]
     return paths
 
 
@@ -295,7 +386,7 @@ def prepare_frame(src: Path | None, out: Path, colors) -> None:
         left, top = (im.width - BW) // 2, (im.height - BH) // 2
         im = im.crop((left, top, left + BW, top + BH))
         from PIL import ImageEnhance, ImageFilter
-        im = im.filter(ImageFilter.UnsharpMask(radius=2.2, percent=90, threshold=2))
+        im = im.filter(ImageFilter.UnsharpMask(radius=2.2, percent=35, threshold=3))
         im = ImageEnhance.Color(im).enhance(1.08)
     else:
         bg, _ = colors
@@ -593,10 +684,10 @@ def _shot_filter(kind: int, frames: int) -> str:
     n = max(frames, 1)
     if kind == 0:    # wide, slow push in
         z, x, y = f"1+0.08*on/{n}", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
-    elif kind == 1:  # close-up on the upper middle (faces, main subject)
-        z, x, y = f"1.32+0.06*on/{n}", "iw/2-(iw/zoom/2)", "max(0,ih*0.40-(ih/zoom/2))"
+    elif kind == 1:  # gentle close-up; stronger zooms blur small pictures
+        z, x, y = f"1.12+0.06*on/{n}", "iw/2-(iw/zoom/2)", "max(0,ih*0.40-(ih/zoom/2))"
     else:            # slow pan left to right
-        z, x, y = "1.20", f"(iw-iw/zoom)*on/{n}", "ih/2-(ih/zoom/2)"
+        z, x, y = "1.12", f"(iw-iw/zoom)*on/{n}", "ih/2-(ih/zoom/2)"
     return (f"scale={int(W*1.1)}:{int(H*1.1)},zoompan=z='{z}':x='{x}':y='{y}':"
             f"d={n}:s={W}x{H}:fps={FPS},format=yuv420p")
 
