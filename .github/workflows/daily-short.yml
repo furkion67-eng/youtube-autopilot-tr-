@@ -2,8 +2,9 @@ name: Merak Kutusu daily Short
 
 on:
   schedule:
-    # Every day at 15:23 UTC (18:23 Türkiye).
-    - cron: "23 15 * * *"
+    # 11:07 UTC (14:07 Türkiye). GitHub has been starting this job 4-7 hours
+    # late, so this aims for an evening upload before midnight in Türkiye.
+    - cron: "7 11 * * *"
   workflow_dispatch:
     inputs:
       upload:
@@ -25,7 +26,7 @@ concurrency:
 jobs:
   short:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       # This repository uses the SHA-256 object format, so fetch the exact
       # commit archive instead of actions/checkout (same approach as ci.yml).
@@ -64,13 +65,15 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          # Repository variable: private (default), unlisted or public.
+          YT_PRIVACY: ${{ vars.YT_PRIVACY || 'private' }}
           UPLOAD: ${{ github.event_name != 'workflow_dispatch' || inputs.upload }}
         run: |
           set -euo pipefail
           for v in GROQ_API_KEY YT_CLIENT_ID YT_CLIENT_SECRET YT_REFRESH_TOKEN; do
             if [ -z "${!v}" ]; then echo "::error::Missing secret $v"; exit 1; fi
           done
-          args="--out out --privacy private"
+          args="--out out"
           [ "$UPLOAD" = "true" ] || args="--out out --no-upload"
           # one automatic retry so a passing hiccup does not cost a day
           python daily/daily_short.py $args || { echo "::warning::first attempt failed, retrying in 90s"; sleep 90; rm -rf out; python daily/daily_short.py $args; }
