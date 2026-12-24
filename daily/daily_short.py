@@ -2,9 +2,10 @@
 
 Runs unattended in GitHub Actions. Steps:
   1. Groq (OpenAI-compatible) writes a short story-style script as JSON:
-     narration per scene plus an English illustration prompt per scene.
-  2. Pollinations (free, no key) draws one cartoon illustration per scene.
-     If an image cannot be fetched, a colour card is used for that scene.
+     narration per scene plus two different English illustration prompts per scene.
+  2. Cloudflare FLUX.2 draws two different cartoon pictures per scene (without
+     its keys Pollinations draws one). Near-copies of an earlier picture are
+     redrawn. If nothing can be fetched, a colour card is used.
   3. edge-tts narrates each scene with a Turkish neural voice and reports
      word timings (Google TTS is the fallback, with estimated timings).
   4. FFmpeg renders 1080x1920: slow zoom on each illustration, word-by-word
@@ -102,13 +103,17 @@ SYSTEM_PROMPT = textwrap.dedent("""
     - Konuşma dilinde, akıcı Türkçe. Toplam 110-150 kelime, 6-8 sahne,
       her sahne 1-2 kısa cümle.
 
-    Her sahne için İngilizce bir görsel tarifi yaz. Görsel, o cümlede anlatılan
-    ŞEYİ göstersin: kara delik anlatılıyorsa kara delik, gemi anlatılıyorsa gemi.
+    Her sahne için İngilizce İKİ AYRI görsel tarifi yaz: ilki sahnenin ilk yarısında,
+    ikincisi ikinci yarısında görünecek. Görsel, o cümlede anlatılan ŞEYİ göstersin:
+    kara delik anlatılıyorsa kara delik, gemi anlatılıyorsa gemi.
+    Videodaki hiçbir görsel diğerine benzemesin: her seferinde ana konuyu, mekânı,
+    çekim açısını (geniş manzara, yakın plan nesne, kuş bakışı, kesit, harita) ve
+    baskın rengi değiştir. Aynı kişiyi aynı duruşta iki kez gösterme.
     İnsan sadece cümle bir kişiyle ilgiliyse olsun. Döneme uygun kıyafet ve mekân
     yaz (antik Babil, Osmanlı, 1900'ler gibi). Tek ve net bir ana konu, sade arka plan.
     Karakterleri her sahnede aynı kelimelerle tarif et. Görselde yazı olmasın.
     Yüz yakın çekimi, kalabalık, birbirine sarılan ya da üst üste duran insanlar yazma:
-    bir sahnede en fazla iki kişi olsun. Sahnelerin en az yarısı insansız olsun; nesneyi,
+    bir görselde en fazla iki kişi olsun. Görsellerin en az yarısı insansız olsun; nesneyi,
     yapıyı, haritayı, doğayı ya da hayvanı göster. "people" alanı, görselde insan
     varsa true, yoksa false olsun.
     Ayrıca "hook" alanına ekranda ilk 3 saniye büyük yazılacak 2-4 kelimelik
@@ -120,12 +125,28 @@ SYSTEM_PROMPT = textwrap.dedent("""
      "hook": "2-4 kelime, büyük harf",
      "characters": "ana karakterlerin İngilizce, sabit görünüm tarifi",
      "scenes": [{"text": "Türkçe anlatım", "speaker": "konuşan kişi adı ya da boş",
-                 "image": "English scene description", "people": false}],
+                 "images": [{"image": "English description of picture 1", "people": false},
+                            {"image": "English description of picture 2", "people": true}]}],
      "description": "2-3 cümlelik açıklama", "tags": ["5-10 etiket"]}
 """).strip()
 
 
 MIN_WORDS, MAX_WORDS = 90, 160  # about 40-65 seconds of narration
+PICTURES_PER_SCENE = 2
+
+
+def scene_pictures(scene: dict) -> list[dict]:
+    """One or two picture descriptions; also reads the older one-picture format."""
+    raw = scene.get("images")
+    if not isinstance(raw, list) or not raw:
+        raw = [{"image": scene.get("image"), "people": scene.get("people")}]
+    out = []
+    for x in raw:
+        x = x if isinstance(x, dict) else {"image": x}
+        text = str(x.get("image") or "").strip()
+        if text:
+            out.append({"image": text, "people": x.get("people") is not False})
+    return out[:PICTURES_PER_SCENE] or [{"image": str(scene.get("text") or ""), "people": True}]
 
 
 def write_script(history: list[str]) -> dict:
@@ -156,8 +177,7 @@ def write_script(history: list[str]) -> dict:
                 text = str(s.get("text", "")).strip()
                 if text:
                     scenes.append({"text": text, "speaker": str(s.get("speaker") or "").strip(),
-                                   "image": str(s.get("image") or "").strip(),
-                                   "people": s.get("people") is not False})
+                                   "images": scene_pictures(s)})
             if 5 <= len(scenes) <= 9 and script.get("title"):
                 script["scenes"] = scenes
                 script["category"] = category
@@ -205,9 +225,11 @@ def fetch_image(prompt: str, seed: int, out: Path, tries: int = 5) -> bool:
     return False
 
 
-def fetch_image_cf(prompt: str, seed: int, out: Path, ref: Path | None) -> bool:
-    """Cloudflare Workers AI FLUX.2 [klein] 4B: 768x1344, optional reference image
-    (keeps characters consistent between scenes). Free daily allocation."""
+def fetch_image_cf(prompt: str, seed: int, out: Path) -> bool:
+    """Cloudflare Workers AI FLUX.2 [klein] 4B, 768x1344, free daily allocation.
+
+    Never send an earlier picture as a reference: this model also edits images, so
+    it repaints the reference and the whole video ends up showing one picture."""
     acct, token = os.getenv("CF_ACCOUNT_ID"), os.getenv("CF_API_TOKEN")
     if not (acct and token):
         return False
@@ -217,15 +239,6 @@ def fetch_image_cf(prompt: str, seed: int, out: Path, ref: Path | None) -> bool:
     body = b""
     for k, v in fields.items():
         body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").encode()
-    if ref is not None and ref.exists():
-        small = out.with_name("ref_small.jpg")
-        with Image.open(ref) as im:
-            im = im.convert("RGB")
-            im.thumbnail((288, 504))
-            im.save(small, quality=90)
-        body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"input_image_0\"; "
-                 f"filename=\"ref.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").encode()
-        body += small.read_bytes() + b"\r\n"
     body += f"--{boundary}--\r\n".encode()
     url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/@cf/black-forest-labs/flux-2-klein-4b"
     for attempt in range(3):
@@ -249,10 +262,8 @@ def fetch_image_cf(prompt: str, seed: int, out: Path, ref: Path | None) -> bool:
             return True
         except urllib.error.HTTPError as e:
             log(f"cloudflare image HTTP {e.code}: {e.read().decode()[:160]}")
-            if e.code in (400, 401, 403):
-                ref = None  # retry once without the reference image, then give up
-                if attempt:
-                    return False
+            if e.code in (400, 401, 403) and attempt:
+                return False
             time.sleep(8)
         except Exception as e:  # noqa: BLE001
             log(f"cloudflare image attempt {attempt + 1} failed: {str(e)[:120]}")
@@ -261,7 +272,7 @@ def fetch_image_cf(prompt: str, seed: int, out: Path, ref: Path | None) -> bool:
 
 
 QC_MODELS = [m for m in os.getenv(
-    "GEMINI_QC_MODELS", "gemini-3.1-flash-lite,gemini-2.5-flash,gemini-2.5-flash-lite").split(",") if m]
+    "GEMINI_QC_MODELS", "gemini-3.1-flash-lite,gemini-2.5-flash").split(",") if m]
 QC_PROMPT = textwrap.dedent("""
     You check cartoon illustrations before they are published. Look closely at every face,
     eye, hand and body. Score 0-10 for drawing quality:
@@ -295,13 +306,29 @@ def check_image(path: Path, scene: str) -> tuple[int | None, str]:
     for model in QC_MODELS:
         try:
             data = _post_json(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                              body, {"x-goog-api-key": key}, timeout=90)
+                              body, {"x-goog-api-key": key}, timeout=45)
             text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
             js = json.loads(text)
             return max(0, min(10, int(js["score"]))), str(js.get("problem") or "")[:100]
         except Exception as e:  # noqa: BLE001 - the check must never stop the video
             last = f"{model}: {str(e)[:120]}"
     return None, last
+
+
+SAME_LOOK = 0.80  # layout correlation above this reads as "the same picture again"
+
+
+def layout(path: Path) -> list[float]:
+    """Tiny normalised grey thumbnail: enough to tell whether two pictures share a composition."""
+    with Image.open(path) as im:
+        px = list(im.convert("L").resize((18, 32), Image.BILINEAR).tobytes())
+    mean = sum(px) / len(px)
+    norm = sum((v - mean) ** 2 for v in px) ** 0.5 or 1.0
+    return [(v - mean) / norm for v in px]
+
+
+def likeness(a: list[float], b: list[float]) -> float:
+    return sum(x * y for x, y in zip(a, b))
 
 
 def image_prompt(scene: dict, chars: str, attempt: int) -> str:
@@ -314,7 +341,8 @@ def image_prompt(scene: dict, chars: str, attempt: int) -> str:
     return f"{ART_STYLE}, {PEOPLE_STYLE}. Scene: {scene['image'][:350]}{who}"[:900]
 
 
-def make_images(script: dict, workdir: Path) -> list[Path | None]:
+def make_images(script: dict, workdir: Path) -> list[list[Path]]:
+    """Return the pictures of each scene, in the order they appear on screen."""
     seed = random.randint(1, 10_000_000)
     chars = str(script.get("characters") or "")
     use_cf = bool(os.getenv("CF_ACCOUNT_ID") and os.getenv("CF_API_TOKEN"))
@@ -323,46 +351,79 @@ def make_images(script: dict, workdir: Path) -> list[Path | None]:
         print("::warning::CF_ACCOUNT_ID / CF_API_TOKEN not set: drawings come from the "
               "low-resolution fallback service", flush=True)
     started = time.monotonic()
-    ref, last_pollinations = None, None
-    paths: list[Path | None] = []
-    scores: list[int | None] = []
-    for i, scene in enumerate(script["scenes"]):
-        best, best_score = None, None
+    last_pollinations = None
+    layouts: dict[str, list[float]] = {}  # accepted pictures, by label
+    kept: list[list[Path]] = []
+
+    def draw(pic: dict, label: str, name: str, number: int) -> tuple[Path | None, int | None, bool]:
+        """Best of up to IMAGE_TRIES drawings: (path, score, is it a near-copy)."""
+        nonlocal last_pollinations
+        best: tuple[Path | None, int | None, bool] = (None, None, False)
+        best_rank = -1
         for attempt in range(IMAGE_TRIES):
             if attempt and time.monotonic() - started > IMAGE_BUDGET:
                 break
-            p = workdir / f"img_{i}_{attempt}.jpg"
-            prompt = image_prompt(scene, chars, attempt)
-            use_ref = ref if scene.get("people", True) and attempt < IMAGE_TRIES - 1 else None
-            ok = use_cf and fetch_image_cf(prompt, seed + attempt * 101, p, use_ref)
+            p = workdir / f"img_{name}_{attempt}.jpg"
+            prompt = image_prompt(pic, chars, attempt)
+            # every picture gets its own seed: one shared seed repeats the composition
+            s = seed + number * 7919 + attempt * 101
+            ok = use_cf and fetch_image_cf(prompt, s, p)
             if not ok:
                 if last_pollinations is not None:  # anonymous limit: one picture per ~45 s
                     time.sleep(max(0, 47 - (time.monotonic() - last_pollinations)))
-                ok = fetch_image(prompt, seed + attempt * 101, p)
+                ok = fetch_image(prompt, s, p)
                 last_pollinations = time.monotonic()
             if not ok:
                 break
-            score, why = check_image(p, scene["image"])
-            log(f"image {i + 1}/{len(script['scenes'])} try {attempt + 1}: "
-                f"{'unchecked' if score is None else f'score {score}/10'}{f' ({why})' if why else ''}")
-            if best is None or (score is not None and (best_score is None or score > best_score)):
-                best, best_score = p, score
-            if score is None or score >= QC_PASS:
+            score, why = check_image(p, pic["image"])
+            mine = layout(p)
+            twin, like = max(((k, likeness(mine, v)) for k, v in layouts.items()),
+                             key=lambda x: x[1], default=("", 0.0))
+            copy = like > SAME_LOOK
+            log(f"image {label} try {attempt + 1}: "
+                f"{'unchecked' if score is None else f'score {score}/10'}{f' ({why})' if why else ''}"
+                + (f", closest to {twin}: {like:.2f}{' TOO SIMILAR' if copy else ''}" if twin else ""))
+            rank = QC_PASS if score is None else score
+            if rank >= QC_REJECT and not copy:
+                rank += 20  # a usable new picture beats any near-copy; a broken one does not
+            if rank > best_rank:
+                best, best_rank = (p, score, copy), rank
+            if not copy and (score is None or score >= QC_PASS):
                 break
-        if (ref is None and best is not None and chars and scene.get("people", True)
-                and best_score is not None and best_score >= QC_PASS):
-            ref = best  # only a clean picture may become the character reference
-        paths.append(best)
-        scores.append(best_score)
-    usable = [p is not None and (sc is None or sc >= QC_REJECT) for p, sc in zip(paths, scores)]
-    for i, good in enumerate(usable):
-        if good:
-            continue
-        near = sorted((j for j, g in enumerate(usable) if g), key=lambda j: abs(j - i))
-        if near:
-            log(f"image {i + 1}: not good enough, using picture {near[0] + 1} instead")
-            paths[i] = paths[near[0]]
-    return paths
+        return best
+
+    number = 0
+    for i, scene in enumerate(script["scenes"]):
+        pics = scene_pictures(scene)
+        if not use_cf:
+            pics = pics[:1]  # the fallback service is too slow for two
+        good: list[Path] = []
+        for k, pic in enumerate(pics):
+            if k and good and time.monotonic() - started > IMAGE_BUDGET:
+                break
+            label = f"{i + 1}{'ab'[k]}"
+            path, score, copy = draw(pic, label, f"{i}{'ab'[k]}", number)
+            number += 1
+            if path is None or (score is not None and score < QC_REJECT):
+                log(f"image {label}: not good enough, left out")
+            elif copy and good:
+                log(f"image {label}: looks like an earlier picture, left out")
+            else:
+                good.append(path)
+                layouts[label] = layout(path)
+        kept.append(good)
+    filled = [list(g) for g in kept]
+    for i, good in enumerate(kept):
+        near = sorted((j for j, g in enumerate(kept) if g), key=lambda j: abs(j - i))
+        if not good and near:
+            log(f"scene {i + 1}: no usable picture, borrowing from scene {near[0] + 1}")
+            # the end of an earlier scene or the start of a later one is the closest in the story
+            filled[i] = [kept[near[0]][-1 if near[0] < i else 0]]
+    distinct = len({p for g in filled for p in g})
+    log(f"{distinct} different pictures for {len(filled)} scenes")
+    if distinct < len(filled) * 0.6:
+        print(f"::warning::only {distinct} different pictures for {len(filled)} scenes", flush=True)
+    return filled
 
 
 def _font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont:
@@ -699,14 +760,20 @@ def render(script: dict, images: list, audio: Path, timings, workdir: Path, out:
     marks = [int(round(st * FPS)) for (st, _, _) in timings] + [int(round(total * FPS))]
     marks[0] = 0
     clips, kind = [], 0
-    for i, img in enumerate(images):
+    for i, pics in enumerate(images):
         frames = max(marks[i + 1] - marks[i], 12)
-        frame = workdir / f"frame_{i}.jpg"
-        prepare_frame(img, frame, colors)
-        shots = max(1, round(frames / (SHOT_MAX * FPS)))
+        pics = pics or [None]
+        if frames < 2 * FPS:
+            pics = pics[:1]  # too short to show two pictures
+        stills = []
+        for j, pic in enumerate(pics):
+            stills.append(workdir / f"frame_{i}_{j}.jpg")
+            prepare_frame(pic, stills[-1], colors)
+        shots = max(len(stills), round(frames / (SHOT_MAX * FPS)))
         base, extra = divmod(frames, shots)
         for k in range(shots):
             f = base + (1 if k < extra else 0)
+            frame = stills[k * len(stills) // shots]
             clip = workdir / f"clip_{i:02d}_{k}.mp4"
             subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", frame.name, "-vf", _shot_filter(kind % 3, f),
                             "-frames:v", str(f), "-c:v", "libx264", "-preset", "veryfast",
@@ -813,7 +880,7 @@ def main() -> int:
     video = out / f"merak-kutusu-{stamp}.mp4"
     seconds = render(script, images, audio, timings, out, video, episode)
     log(f"rendered {video.name}: {seconds:.1f}s, {video.stat().st_size // 1024} KB, "
-        f"{sum(1 for i in images if i)}/{len(images)} illustrations")
+        f"{len({p for pics in images for p in pics})} different pictures")
     if seconds > 175:
         raise RuntimeError("Video longer than the 3-minute Shorts limit")
 
